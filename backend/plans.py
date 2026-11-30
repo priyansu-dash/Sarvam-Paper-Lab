@@ -63,10 +63,16 @@ def next_reset(now: datetime | None = None) -> datetime:
     return day_start(now) + timedelta(days=1)
 
 
+# Price per month in minor units (paise). Only purchasable tiers are listed.
+PRICES: dict[Role, int] = {Role.paid: 19_900}
+CURRENCY = "INR"
+
+
 def public_catalog() -> list[dict]:
     """Tier table for the pricing page / UI."""
     return [
         {"role": role.value, "name": p.name, "daily_credits": p.daily_credits,
-         "features": sorted(p.features), "max_pages": p.max_pages, "max_chats": p.max_chats}
+         "features": sorted(p.features), "max_pages": p.max_pages, "max_chats": p.max_chats,
+         "price": PRICES.get(role, 0), "currency": CURRENCY}
         for role, p in PLANS.items()
     ]

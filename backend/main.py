@@ -51,10 +51,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import admin
 import auth
 import billing
 import migrate
 import paper_store
+import payments
 import plans
 import security
 import pdf_chunker
@@ -111,6 +113,8 @@ app = FastAPI(
     openapi_url="/openapi.json" if ENABLE_DOCS else None,
 )
 app.include_router(auth.router)
+app.include_router(payments.router)
+app.include_router(admin.router)
 
 # Injected into every protected route.
 CurrentUser = Depends(auth.current_user)

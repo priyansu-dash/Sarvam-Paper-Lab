@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pricing — Sarvam Paper Lab</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="page">
+  <div class="grid-bg" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">▍</span>
+      <span class="brand-name">sarvam<span class="dim">/</span>paper-lab</span>
+    </a>
+    <div class="sys">
+      <a class="btn small ghost" href="/">← Back to app</a>
+      <span class="user-badge" id="user-badge" hidden>
+        <span id="user-name"></span><span class="role" id="user-role"></span>
+        <button type="button" class="btn small ghost" id="btn-logout">Log out</button>
+      </span>
+    </div>
+  </header>
+
+  <main class="page-wrap">
+    <h1 class="page-title">Plans</h1>
+    <p class="page-sub">Credits refill daily at 00:00 UTC. <span class="demo-tag">Demo billing: no real money is charged.</span></p>
+    <p class="auth-error" id="err" role="alert" hidden></p>
+    <div class="plan-grid" id="plans" aria-live="polite"></div>
+    <section class="page-card" id="current" hidden>
+      <h2 class="card-title">Your plan</h2>
+      <p id="current-text"></p>
+      <button type="button" class="btn small ghost" id="btn-cancel" hidden>Cancel Pro (downgrade to Free)</button>
+    </section>
+  </main>
+  <script src="site.js"></script>
+  <script src="pricing.js"></script>
+</body>
+</html>

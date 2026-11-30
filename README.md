@@ -64,6 +64,8 @@ backend/
   main.py                 routes, OCR pipeline, prompts
   auth.py                 accounts, password hashing, JWT cookie sessions, rate limits
   billing.py              credit charge / refund / daily refill
+  payments.py             mock checkout + signed webhook (upgrades Free -> Pro)
+  admin.py                admin API: users, roles, credit resets, usage, payments
   plans.py                tiers, feature access and credit costs
   paper_store.py          chats (papers + messages), owner-scoped
   db.py  models.py        SQLAlchemy engine + ORM models
@@ -76,6 +78,7 @@ backend/
 frontend/
   index.html  app.js  styles.css
   login.html  login.js
+  pricing.html checkout.html admin.html (+ .js), site.js (shared helpers)
 data/app.db               (local SQLite database when DATABASE_URL is unset)
 ```
 
@@ -176,9 +179,19 @@ cd backend && python -m pytest
 | `/api/chats` | GET | Your chats (max 5) |
 | `/api/chats/{paper_id}` | GET / DELETE | Reopen a chat with its summary and history, or delete it |
 | `/api/me/usage` | GET | Plan, credits remaining, recent usage |
-| `/api/plans` | GET | Public tier catalogue |
+| `/api/plans` | GET | Public tier catalogue (with prices) |
+| `/api/billing/checkout` | POST | Start a (mock) checkout session for Pro |
+| `/api/billing/checkout/{id}` | GET | Your checkout session's status |
+| `/api/billing/mock/complete` | POST | Demo only: simulate the provider (success / failure) via a signed event |
+| `/api/billing/webhook` | POST | Provider webhook; HMAC-signed (`X-Webhook-Signature`), idempotent, no cookie |
+| `/api/billing/cancel` | POST | Downgrade Pro to Free |
+| `/api/admin/stats` · `/users` · `/usage` · `/payments` | GET | Admin only: overview and listings |
+| `/api/admin/users/{id}` | PATCH | Admin only: set role `free` / `paid` (admins can't be changed here) |
+| `/api/admin/users/{id}/reset-credits` | POST | Admin only: refill a user's credits |
 
-All routes except `/api/health`, `/api/plans` and `/api/auth/*` require a signed-in session.
+All routes except `/api/health`, `/api/plans`, `/api/auth/*` and `/api/billing/webhook` (signature-authenticated) require a signed-in session.
+
+Pages: `/pricing.html` (plans, upgrade, cancel), `/checkout.html` (mock payment, clearly labelled demo), `/admin.html` (admins only).
 
 ### Security
 

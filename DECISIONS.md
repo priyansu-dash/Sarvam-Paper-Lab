@@ -137,4 +137,15 @@ This document records key design decisions and trade-offs made while building th
 | **Information leakage** | Unhandled errors return only a request ID (details stay in server logs); `/api/health` reveals nothing; key status is admin-only; OpenAPI docs disabled unless `ENABLE_DOCS=true`; API responses `Cache-Control: no-store`; the frontend contains no secrets (tested). Client-side JS is necessarily public, so all checks are enforced server-side. |
 | **Clickjacking / sniffing** | `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, HSTS over HTTPS. |
 | **Malicious uploads** | Size checked before reading, `%PDF` magic-byte check, page cap per plan, filename reduced to a sanitised basename. |
+| **Payment fraud / self-upgrade** | The role only changes in `payments.process_event()`, after an HMAC-verified event (timestamped, 5-min replay window, constant-time compare) for a pending session the user owns; events are idempotent on id. The demo endpoint goes through the same sign-and-verify path and can be turned off with `MOCK_PAYMENTS=false`. |
 | **Cost abuse** | Daily credit limits charged atomically per request; voice features gated by plan. |
+
+## 13. Mock Payments Shaped Like a Real Provider
+
+**Decision:** Upgrades go checkout session → (mock) hosted page → signed webhook → role change, the same shape as Stripe/Razorpay, instead of a single "make me paid" endpoint.
+
+- A `payments` row is created as `pending`; it only moves to `paid`/`failed` inside `process_event()`, which is reached only with a verified HMAC signature (`t=<unix>,v1=<hex>` over `"<t>.<body>"`).
+- `/api/billing/mock/complete` plays the provider: it signs an event and runs it through `verify()` + `process_event()`, so the demo exercises the real path.
+- Swapping in a real provider means: create their session in `create_checkout`, set `WEBHOOK_SECRET`, map their event types in `EVENT_TYPES`, and set `MOCK_PAYMENTS=false`.
+- Admin pages manage Free/Pro only. Admin accounts can't be created, changed or demoted through the API (only `create_admin.py`), so a stolen admin session can't mint more admins.
+

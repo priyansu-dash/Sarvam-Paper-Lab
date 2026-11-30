@@ -88,3 +88,21 @@ class UsageEvent(Base):
     feature: Mapped[str] = mapped_column(String(32), nullable=False)
     cost: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Payment(Base):
+    """One checkout attempt. Moves pending -> paid | failed, only via the webhook handler."""
+
+    __tablename__ = "payments"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)  # our checkout session id
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    plan: Mapped[str] = mapped_column(String(10), nullable=False)
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)        # minor units (paise)
+    currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
+    provider: Mapped[str] = mapped_column(String(16), default="mock", nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="pending", nullable=False)
+    event_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)  # idempotency
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

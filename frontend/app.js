@@ -114,6 +114,8 @@
       $("user-name").textContent = user.username;
       $("user-role").textContent = user.role;
       $("user-role").className = `role ${user.role}`;
+      $("link-plan").textContent = user.role === "free" ? "Upgrade" : "Plans";
+      $("link-admin").hidden = user.role !== "admin";
       $("user-badge").hidden = false;
     } catch (e) { if (e.status !== 401) log(e.message, "warn"); }
   }
