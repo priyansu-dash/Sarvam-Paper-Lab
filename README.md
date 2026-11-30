@@ -63,7 +63,7 @@ All commands and file references are run from the project root directory:
 .env                      <- created from .env.example (gitignored)
 .env.example
 .gitignore
-README.md  DECISIONS.md  AGENT_CONTEXT.md
+README.md  DECISIONS.md  SECURITY_TESTING.md
 backend/
   main.py                 routes, OCR pipeline, prompts
   auth.py                 accounts, password hashing, JWT cookie sessions, rate limits

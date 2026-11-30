@@ -15,3 +15,10 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local working notes / assistant tooling (not part of the project)
+AGENT_CONTEXT.md
+PLAN.md
+CLAUDE.md
+CLAUDE.local.md
+.claude/
