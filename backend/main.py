@@ -13,6 +13,9 @@ Routes
   GET  /api/tts/stream/{token}     streamed audio/mpeg proxied from Sarvam
   POST /api/transcribe             audio (<=30s) -> {transcript, language_code}
   POST /api/ask                    {paper_id, question} -> grounded {answer}
+  /api/auth/*                      register / login / logout / me (see auth.py)
+
+Every /api route except /api/health and /api/auth/* requires a logged-in session.
 """
 
 from __future__ import annotations
@@ -33,13 +36,15 @@ _BACKEND_DIR = Path(__file__).resolve().parent
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import auth
+import migrate
 import paper_store
 import pdf_chunker
 import sarvam_client as sarvam
@@ -72,11 +77,24 @@ async def lifespan(_: FastAPI):
     key = os.getenv("SARVAM_API_KEY", "").strip()
     if not key or key == "your_key_here":
         log.warning("SARVAM_API_KEY is not set — copy .env.example to .env and add your key.")
+    auth.jwt_secret()  # fail fast if JWT_SECRET is missing/weak
+    migrate.upgrade_to_head()
     yield
     await sarvam.aclose()
 
 
 app = FastAPI(title="Sarvam Research Assistant", lifespan=lifespan)
+app.include_router(auth.router)
+
+# Applied to every protected route.
+AUTH = [Depends(auth.current_user)]
+
+
+@app.middleware("http")
+async def _origin_check(request: Request, call_next):
+    if request.url.path.startswith("/api/") and not auth.origin_allowed(request):
+        return error_json(403, "bad_origin", "Cross-origin request blocked.")
+    return await call_next(request)
 
 
 # --------------------------------------------------------------------------
@@ -112,8 +130,12 @@ async def _sarvam_error(_: Request, exc: sarvam.SarvamError):
 async def _http_error(_: Request, exc: StarletteHTTPException):
     detail = exc.detail
     if isinstance(detail, dict):
-        return error_json(exc.status_code, detail.get("code", "error"), detail.get("message", ""))
-    return error_json(exc.status_code, "http_error", str(detail))
+        resp = error_json(exc.status_code, detail.get("code", "error"), detail.get("message", ""))
+    else:
+        resp = error_json(exc.status_code, "http_error", str(detail))
+    for k, v in (getattr(exc, "headers", None) or {}).items():  # e.g. Retry-After
+        resp.headers[k] = v
+    return resp
 
 
 @app.exception_handler(RequestValidationError)
@@ -158,7 +180,7 @@ async def health():
 # --------------------------------------------------------------------------
 # Phase 2 — Upload + chunked OCR (Document Intelligence)
 # --------------------------------------------------------------------------
-@app.post("/api/upload", status_code=202)
+@app.post("/api/upload", status_code=202, dependencies=AUTH)
 async def upload(file: UploadFile = File(...)):
     name = file.filename or "paper.pdf"
     if not (name.lower().endswith(".pdf") or file.content_type == "application/pdf"):
@@ -188,7 +210,7 @@ async def upload(file: UploadFile = File(...)):
     return paper.public()
 
 
-@app.get("/api/papers/{paper_id}")
+@app.get("/api/papers/{paper_id}", dependencies=AUTH)
 async def paper_status(paper_id: str):
     paper = paper_store.get(paper_id)
     if paper is None:
@@ -304,7 +326,7 @@ class SummarizeIn(BaseModel):
     force: bool = False
 
 
-@app.post("/api/summarize")
+@app.post("/api/summarize", dependencies=AUTH)
 async def summarize(body: SummarizeIn):
     paper = None
     if body.paper_id:
@@ -394,7 +416,7 @@ class TTSIn(BaseModel):
     pace: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
-@app.post("/api/tts")
+@app.post("/api/tts", dependencies=AUTH)
 async def tts(body: TTSIn):
     """REST TTS. Long text is split at sentence boundaries into <=2500-char calls; the decoded
     MP3 segments are concatenated (MP3 frames concatenate cleanly) and returned as audio/mpeg."""
@@ -422,7 +444,7 @@ _stream_tokens: dict[str, tuple[float, dict[str, Any]]] = {}
 STREAM_TOKEN_TTL = 600
 
 
-@app.post("/api/tts/stream")
+@app.post("/api/tts/stream", dependencies=AUTH)
 async def tts_stream_create(body: TTSIn):
     prose = text_utils.strip_markdown(body.text)
     if not prose:
@@ -440,7 +462,7 @@ async def tts_stream_create(body: TTSIn):
     return {"stream_url": f"/api/tts/stream/{token}", "truncated": len(prose) > sarvam.TTS_STREAM_MAX_CHARS}
 
 
-@app.get("/api/tts/stream/{token}")
+@app.get("/api/tts/stream/{token}", dependencies=AUTH)
 async def tts_stream_play(token: str):
     entry = _stream_tokens.get(token)
     if not entry or time.time() - entry[0] > STREAM_TOKEN_TTL:
@@ -465,7 +487,7 @@ async def tts_stream_play(token: str):
 # --------------------------------------------------------------------------
 # Phase 4 — Speech-to-Text
 # --------------------------------------------------------------------------
-@app.post("/api/transcribe")
+@app.post("/api/transcribe", dependencies=AUTH)
 async def transcribe(file: UploadFile = File(...), paper_id: str | None = Form(default=None)):
     audio = await file.read()
     if not audio:
@@ -530,7 +552,7 @@ class AskIn(BaseModel):
     reset_history: bool = False
 
 
-@app.post("/api/ask")
+@app.post("/api/ask", dependencies=AUTH)
 async def ask(body: AskIn):
     paper = require_ready_paper(body.paper_id)
     if body.reset_history:
@@ -557,7 +579,7 @@ async def ask(body: AskIn):
     return {"answer": answer, "used_excerpts": partial}
 
 
-@app.post("/api/papers/{paper_id}/reset")
+@app.post("/api/papers/{paper_id}/reset", dependencies=AUTH)
 async def reset_history(paper_id: str):
     paper = require_ready_paper(paper_id)
     paper.history.clear()

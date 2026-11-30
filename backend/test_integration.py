@@ -16,6 +16,11 @@ from pypdf import PdfWriter
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from main import app  # noqa: E402
+import auth  # noqa: E402
+from models import Role, User  # noqa: E402
+
+# This script exercises the Sarvam pipeline, not auth: act as a fixed admin user.
+app.dependency_overrides[auth.current_user] = lambda: User(id=0, username="integration", role=Role.admin)
 import paper_store  # noqa: E402
 import pdf_chunker  # noqa: E402
 

@@ -344,3 +344,24 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------------------------------------------------------------- auth page */
+.auth-wrap { position: relative; z-index: 1; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px 16px; }
+.auth-brand { font-size: 15px; }
+.auth-card { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; backdrop-filter: blur(6px); }
+.auth-tabs { display: flex; gap: 4px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.auth-tab { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); font: 500 13px var(--sans); padding: 8px 0 10px; cursor: pointer; }
+.auth-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.auth-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 12px; color: var(--muted); }
+.auth-field input { background: hsl(220 15% 7%); border: 1px solid var(--line); border-radius: var(--radius-s); color: var(--text); font: 14px var(--mono); padding: 9px 10px; }
+.auth-field input:focus { outline: none; border-color: var(--accent); }
+.auth-field .hint { color: var(--dim); font-size: 11px; }
+.auth-error { color: var(--err); font-size: 12px; margin: 0 0 12px; }
+.auth-submit { width: 100%; justify-content: center; }
+
+/* signed-in user in the top bar */
+.user-badge { display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); }
+.user-badge .role { font-size: 10px; padding: 1px 6px; border-radius: 99px; border: 1px solid var(--line-2); color: var(--muted); text-transform: uppercase; }
+.user-badge .role.paid { color: var(--info); border-color: var(--info); }
+.user-badge .role.admin { color: var(--accent); border-color: var(--accent); }
+.user-badge[hidden] { display: none; }

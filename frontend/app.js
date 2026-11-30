@@ -58,6 +58,10 @@
     let res;
     try { res = await fetch(path, opts); }
     catch { throw new ApiError("network", "Cannot reach the backend. Is the server running?", 0); }
+    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+      location.replace("/login.html");
+      throw new ApiError("not_authenticated", "Please log in.", 401);
+    }
     if (!res.ok) {
       let code = "http_" + res.status, message = `Request failed (${res.status})`;
       try { const b = await res.json(); if (b.error) ({ code, message } = b.error); } catch { /* not json */ }
@@ -71,6 +75,22 @@
     btn.classList.toggle("loading", loading);
     if (label) btn.querySelector(".btn-label").textContent = label;
   }
+
+  // ---------------------------------------------------------------- session
+  async function loadUser() {
+    try {
+      const { user } = await api("/api/auth/me");
+      $("user-name").textContent = user.username;
+      $("user-role").textContent = user.role;
+      $("user-role").className = `role ${user.role}`;
+      $("user-badge").hidden = false;
+    } catch (e) { if (e.status !== 401) log(e.message, "warn"); }
+  }
+  $("btn-logout").addEventListener("click", async () => {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ }
+    location.replace("/login.html");
+  });
+  loadUser();
 
   // ---------------------------------------------------------------- health
   (async function health() {

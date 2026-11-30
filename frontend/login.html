@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign in — Sarvam Paper Lab</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="auth-page">
+  <div class="grid-bg" aria-hidden="true"></div>
+
+  <main class="auth-wrap">
+    <div class="brand auth-brand">
+      <span class="brand-mark" aria-hidden="true">▍</span>
+      <span class="brand-name">sarvam<span class="dim">/</span>paper-lab</span>
+    </div>
+
+    <section class="auth-card" aria-labelledby="auth-title">
+      <div class="auth-tabs" role="tablist">
+        <button type="button" role="tab" id="tab-login" class="auth-tab active" aria-selected="true">Sign in</button>
+        <button type="button" role="tab" id="tab-register" class="auth-tab" aria-selected="false">Create account</button>
+      </div>
+
+      <h1 id="auth-title" class="sr-only">Sign in</h1>
+
+      <form id="auth-form" novalidate>
+        <label class="auth-field">
+          <span>Username</span>
+          <input id="username" name="username" autocomplete="username" required
+                 minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" spellcheck="false" autocapitalize="off" />
+          <small class="hint" id="username-hint">3–32 characters: letters, digits, underscore.</small>
+        </label>
+        <label class="auth-field">
+          <span>Password</span>
+          <input id="password" name="password" type="password" autocomplete="current-password" required
+                 minlength="10" maxlength="128" />
+          <small class="hint" id="password-hint">At least 10 characters.</small>
+        </label>
+
+        <p class="auth-error" id="auth-error" role="alert" hidden></p>
+
+        <button type="submit" class="btn primary auth-submit" id="auth-submit">
+          <span class="btn-label">Sign in</span>
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <script src="login.js"></script>
+</body>
+</html>

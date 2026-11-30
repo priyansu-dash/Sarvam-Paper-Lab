@@ -81,10 +81,18 @@ Create a `.env` file in the root directory:
 ```bash
 cp .env.example .env
 ```
-Edit `.env` and set your key:
+Edit `.env` and set your key and a session secret:
 ```env
 SARVAM_API_KEY=your_actual_sarvam_api_key_here
+JWT_SECRET=<output of: python -c "import secrets; print(secrets.token_urlsafe(48))">
 ```
+
+Then create your admin account (admins can't be created through the API):
+```bash
+python backend/create_admin.py --username <you>
+```
+The database defaults to SQLite at `data/app.db`; migrations run automatically on startup
+(or manually with `cd backend && alembic upgrade head`). Set `DATABASE_URL` to use Postgres.
 
 ### 4. Run the Smoke Test
 Verify your credentials and connectivity across Chat, TTS, and STT:
@@ -118,6 +126,13 @@ Open your browser and navigate to:
 ```
 http://127.0.0.1:8000
 ```
+You'll be redirected to `/login.html` to sign in or create an account.
+
+### Tests
+```bash
+pip install -r backend/requirements-dev.txt
+cd backend && python -m pytest
+```
 
 ---
 
@@ -125,7 +140,11 @@ http://127.0.0.1:8000
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/api/health` | GET | Health check and configuration status |
+| `/api/auth/register` | POST | Create an account (username + password), starts a session |
+| `/api/auth/login` | POST | Sign in; sets an httpOnly session cookie (rate-limited) |
+| `/api/auth/logout` | POST | Clear the session cookie |
+| `/api/auth/me` | GET | Current user and role |
+| `/api/health` | GET | Health check and configuration status (public) |
 | `/api/upload` | POST | Upload PDF; splits into ≤10-page chunks and begins async OCR |
 | `/api/papers/{paper_id}` | GET | Polls OCR progress, chunk status, and text preview |
 | `/api/summarize` | POST | Generates structured Markdown summary via Sarvam-105B |
@@ -135,6 +154,8 @@ http://127.0.0.1:8000
 | `/api/transcribe` | POST | Transcribes audio via `saaras:v4` with paper keyterm biasing |
 | `/api/ask` | POST | Grounded Q&A against the paper via Sarvam-105B |
 | `/api/papers/{paper_id}/reset` | POST | Resets conversational memory for a paper |
+
+All routes except `/api/health` and `/api/auth/*` require a signed-in session.
 
 ---
 
