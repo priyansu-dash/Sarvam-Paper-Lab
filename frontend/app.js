@@ -77,6 +77,37 @@
   }
 
   // ---------------------------------------------------------------- session
+  const account = { features: new Set(), maxChats: 5 };
+  const canUse = (f) => account.features.has(f);
+
+  async function loadUsage() {
+    try {
+      const u = await api("/api/me/usage");
+      account.features = new Set(u.plan.features);
+      account.maxChats = u.plan.max_chats;
+      const c = u.credits;
+      $("credits").hidden = false;
+      if (c.limit === null) {
+        $("credit-text").textContent = "credits ∞";
+        $("credit-fill").style.width = "100%";
+      } else {
+        $("credit-text").textContent = `credits ${c.remaining}/${c.limit}`;
+        $("credit-fill").style.width = `${Math.round((c.remaining / c.limit) * 100)}%`;
+      }
+      $("credits").classList.toggle("low", c.limit !== null && c.remaining <= 2);
+      applyLocks();
+    } catch (e) { if (e.status !== 401) log(`usage: ${e.message}`, "warn"); }
+  }
+
+  // Visual hint only; the server enforces every lock.
+  function applyLocks() {
+    const tts = canUse("tts"), stt = canUse("transcribe");
+    $("btn-read").classList.toggle("locked", !tts);
+    $("btn-read").title = tts ? "" : "Read-aloud is a Pro feature";
+    $("btn-mic").classList.toggle("locked", !stt);
+    if (!stt && !$("btn-mic").disabled) $("mic-label").textContent = "voice questions are a Pro feature: type below";
+  }
+
   async function loadUser() {
     try {
       const { user } = await api("/api/auth/me");
@@ -91,6 +122,7 @@
     location.replace("/login.html");
   });
   loadUser();
+  loadUsage();
 
   // ---------------------------------------------------------------- health
   (async function health() {
@@ -143,7 +175,17 @@
       log(`paper ${p.paper_id}: ${p.page_count} pages → ${p.chunk_count} OCR chunk(s) of ≤10 pages`, "info");
       renderOcr(p);
       startPolling();
+      loadUsage();
+      loadChats();
     } catch (e) {
+      if (e.code === "chat_limit_reached") {
+        resetPaperUI();
+        $("chats-full").hidden = false;
+        $("chats-box").classList.add("attention");
+        toast(e.message);
+        log(e.message, "warn");
+        return;
+      }
       ocrFailed(e.message);
     }
   }
@@ -161,10 +203,10 @@
       const p = await api(`/api/papers/${state.paperId}`);
       renderOcr(p);
       if (p.stage !== lastStage) { lastStage = p.stage; if (p.state === "processing") log(p.stage); }
-      if (p.state === "ready") { clearInterval(state.pollTimer); paperReady(p); }
-      else if (p.state === "failed") { clearInterval(state.pollTimer); ocrFailed(p.error?.message || "OCR failed."); }
+      if (p.state === "ready") { clearInterval(state.pollTimer); paperReady(p); loadChats(); }
+      else if (p.state === "failed") { clearInterval(state.pollTimer); ocrFailed(p.error?.message || "OCR failed."); loadChats(); loadUsage(); }
     } catch (e) {
-      if (e.status === 404) { clearInterval(state.pollTimer); ocrFailed("Paper not found on server (it may have restarted). Upload again."); }
+      if (e.status === 404) { clearInterval(state.pollTimer); localStorage.removeItem("paperId"); resetPaperUI(); }
       else log(`poll: ${e.message}`, "warn");
     }
   }
@@ -198,7 +240,7 @@
     localStorage.removeItem("paperId");
   }
 
-  function paperReady(p) {
+  function paperReady(p, { autoSummary = true } = {}) {
     state.paperReady = true;
     dz.classList.remove("disabled");
     $("ocr-box").classList.add("hidden");
@@ -215,7 +257,7 @@
     setPaperChip("ready", "ok");
     log(`paper ready — ${p.char_count.toLocaleString()} chars extracted in page order`, "ok");
     enableQA(true);
-    if (p.has_summary) summarize(false);
+    if (autoSummary && p.has_summary) summarize(false);
   }
 
   function resetPaperUI() {
@@ -235,13 +277,70 @@
 
   $("btn-new").addEventListener("click", () => { localStorage.removeItem("paperId"); resetPaperUI(); fileInput.click(); });
 
-  // Resume the last paper after a reload (backend caches extracted text on disk).
+  // ---------------------------------------------------------------- saved chats
+  async function loadChats() {
+    let data;
+    try { data = await api("/api/chats"); } catch (e) { if (e.status !== 401) log(`chats: ${e.message}`, "warn"); return; }
+    const list = $("chat-list");
+    list.innerHTML = "";
+    $("chats-box").hidden = data.chats.length === 0;
+    $("chats-count").textContent = `${data.chats.length}/${data.max_chats}`;
+    const full = data.chats.length >= data.max_chats;
+    if (!full) { $("chats-full").hidden = true; $("chats-box").classList.remove("attention"); }
+    for (const c of data.chats) {
+      const li = document.createElement("li");
+      li.className = "chat-item" + (c.paper_id === state.paperId ? " active" : "");
+      const open = Object.assign(document.createElement("button"), { type: "button", className: "chat-open" });
+      const name = Object.assign(document.createElement("span"), { className: "chat-name", textContent: c.filename });
+      const meta = Object.assign(document.createElement("span"), {
+        className: "chat-meta mono",
+        textContent: `${c.state === "ready" ? c.page_count + "p" : c.state} · ${c.message_count} msg · ${new Date(c.updated_at).toLocaleDateString()}`,
+      });
+      open.append(name, meta);
+      open.addEventListener("click", () => openChat(c.paper_id));
+      const del = Object.assign(document.createElement("button"), {
+        type: "button", className: "chat-del", textContent: "✕", title: `Delete "${c.filename}"`,
+      });
+      del.setAttribute("aria-label", `Delete chat ${c.filename}`);
+      del.addEventListener("click", () => deleteChat(c));
+      li.append(open, del);
+      list.appendChild(li);
+    }
+  }
+
+  async function deleteChat(c) {
+    if (!confirm(`Delete "${c.filename}" and its conversation? This can't be undone.`)) return;
+    try {
+      await api(`/api/chats/${c.paper_id}`, { method: "DELETE" });
+      log(`deleted chat ${c.filename}`, "ok");
+      if (c.paper_id === state.paperId) { localStorage.removeItem("paperId"); resetPaperUI(); }
+      loadChats();
+    } catch (e) { toast(e.message); }
+  }
+
+  async function openChat(id) {
+    if (state.busy) return;
+    resetPaperUI();
+    state.paperId = id;
+    localStorage.setItem("paperId", id);
+    try {
+      const c = await api(`/api/chats/${id}`);
+      if (c.state !== "ready") { renderOcr(c); if (c.state === "failed") ocrFailed(c.error?.message || "OCR failed."); else startPolling(); return; }
+      paperReady(c, { autoSummary: false });
+      if (c.summary) showSummary(c.summary, "summary · saved");
+      for (const m of c.messages) addMsg(m.role === "user" ? "user" : "bot", m.content);
+      log(`opened chat ${c.filename} (${c.messages.length} messages)`, "info");
+    } catch (e) {
+      if (e.status === 404) { localStorage.removeItem("paperId"); resetPaperUI(); }
+      toast(e.message);
+    }
+    loadChats();
+  }
+
+  // Resume the last open chat after a reload.
   (function resume() {
     const id = localStorage.getItem("paperId");
-    if (!id) return;
-    state.paperId = id;
-    log(`resuming paper ${id}…`);
-    startPolling();
+    if (id) openChat(id); else loadChats();
   })();
 
   // ---------------------------------------------------------------- summary
@@ -258,13 +357,9 @@
     const t0 = performance.now();
     try {
       const r = await api("/api/summarize", { method: "POST", json: { paper_id: state.paperId, force } });
-      state.summary = r.summary;
-      state.summaryAudioKey = null;
-      const a = $("summary-audio"); a.pause(); a.removeAttribute("src"); a.classList.add("hidden");
-      $("btn-read").querySelector(".btn-label").textContent = "▶ Read aloud";
-      $("summary-content").innerHTML = renderMarkdown(r.summary);
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
-      $("summary-meta").textContent = r.cached ? "summary · cached" : `summary · ${r.strategy} · ${secs}s`;
+      showSummary(r.summary, r.cached ? "summary · cached" : `summary · ${r.strategy} · ${secs}s`);
+      if (!r.cached) loadUsage();
       log(`summary ready (${r.cached ? "cached" : r.strategy + ", " + secs + "s"})`, "ok");
       setBtnLoading(btn, false, "Regenerate summary");
     } catch (e) {
@@ -276,8 +371,20 @@
     }
   }
 
+  function showSummary(md, meta) {
+    state.summary = md;
+    state.summaryAudioKey = null;
+    const a = $("summary-audio"); a.pause(); a.removeAttribute("src"); a.classList.add("hidden");
+    $("btn-read").querySelector(".btn-label").textContent = "▶ Read aloud";
+    $("summary-box").classList.remove("hidden");
+    $("summary-content").innerHTML = renderMarkdown(md);
+    $("summary-meta").textContent = meta;
+    $("btn-summarize").querySelector(".btn-label").textContent = "Regenerate summary";
+  }
+
   // Read aloud (REST TTS, chunked server-side, MP3)
   $("btn-read").addEventListener("click", async () => {
+    if (!canUse("tts")) return toast("Read-aloud is a Pro feature. Upgrade to unlock voice.");
     const audio = $("summary-audio");
     const btn = $("btn-read");
     const speaker = $("voice-select").value;
@@ -300,6 +407,7 @@
       state.summaryAudioKey = key;
       await audio.play().catch(() => {});
       log(`tts: ${(blob.size / 1024).toFixed(0)} KB audio · ${res.headers.get("X-TTS-Segments") || 1} segment(s)`, "ok");
+      loadUsage();
     } catch (e) {
       log(`tts failed: ${e.message}`, "err");
       toast(e.message);
@@ -368,6 +476,7 @@
     $("ask-input").disabled = !on;
     $("btn-ask").disabled = !on;
     $("mic-label").innerHTML = on ? "hold to talk <kbd>space</kbd>" : "upload a paper first";
+    if (on) applyLocks();
   }
 
   function addMsg(role, text, extra = {}) {
@@ -424,12 +533,15 @@
       pending.querySelector(".who").appendChild(replay);
       chat.scrollTop = chat.scrollHeight;
       log(`answer in ${secs}s`, "ok");
+      loadUsage();
+      if (!canUse("tts")) { replay.remove(); return; }
       let streamUrl = null;
       const speak = async () => {
         try {
           if (!streamUrl) {
             const s = await api("/api/tts/stream", { method: "POST", json: { text: r.answer, speaker: $("voice-select").value, pace: parseFloat($("pace-select").value) } });
             streamUrl = s.stream_url;
+            loadUsage();
           }
           await playVoice(streamUrl);
         } catch (e) { streamUrl = null; throw e; }
@@ -483,6 +595,7 @@
 
   async function startRec() {
     if (state.rec || state.busy || mic.disabled) return;
+    if (!canUse("transcribe")) { toast("Voice questions are a Pro feature. Type your question instead."); return; }
     voice.pause(); // barge-in: stop any answer playback
     $("summary-audio").pause();
     let stream;

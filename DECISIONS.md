@@ -72,10 +72,12 @@ This document records key design decisions and trade-offs made while building th
 
 ## 7. Storage and Persistence
 
-- **Decision**: Extracted papers are stored in-memory in `backend/paper_store.py` with an on-disk JSON cache at `data/papers/{paper_id}.json`.
+- **Decision**: Papers ("chats"), their Q&A messages and a credit usage log live in the database (`papers`, `messages`, `usage_events`), scoped to the owning user. SQLite locally, Postgres (Neon) in deployment.
 - **Rationale**:
-  - Preserves extracted text across server restarts and allows browser page reloads to resume paper sessions without re-running expensive OCR jobs.
-  - Chat history remains session-only to keep paper files clean and scoped.
+  - Free app hosts have ephemeral disks, so the earlier `data/papers/*.json` cache would be lost on every deploy.
+  - Per-user scoping: every lookup filters by `owner_id`; other users' papers return 404 so their existence isn't revealed.
+  - Chat history now persists, so a user can reopen any of their (max 5) chats.
+  - OCR progress stays in memory (it changes every few seconds) and is written to the DB only on state changes; papers interrupted by a restart are marked failed on startup.
 
 ---
 

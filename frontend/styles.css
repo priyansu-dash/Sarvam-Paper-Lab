@@ -365,3 +365,29 @@ kbd {
 .user-badge .role.paid { color: var(--info); border-color: var(--info); }
 .user-badge .role.admin { color: var(--accent); border-color: var(--accent); }
 .user-badge[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- credits + chats */
+.credits .credit-bar { width: 54px; height: 5px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.credits .credit-bar span { display: block; height: 100%; background: var(--accent); transition: width .3s var(--ease); }
+.credits.low .credit-bar span { background: var(--warn); }
+.credits.low #credit-text { color: var(--warn); }
+.credits[hidden] { display: none; }
+
+.chats { margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-s); }
+.chats[hidden] { display: none; }
+.chats.attention { border-color: var(--warn); }
+.warn-text { color: var(--warn); }
+.chat-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.chat-item { display: flex; align-items: stretch; border: 1px solid transparent; border-radius: var(--radius-s); }
+.chat-item:hover { border-color: var(--line-2); }
+.chat-item.active { border-color: var(--accent-3, var(--accent)); }
+.chat-open { flex: 1; min-width: 0; display: flex; justify-content: space-between; gap: 12px; align-items: baseline; background: none; border: 0; color: var(--text); text-align: left; padding: 6px 8px; cursor: pointer; font: 13px var(--sans); }
+.chat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-meta { font-size: 11px; color: var(--dim); white-space: nowrap; }
+.chat-del { background: none; border: 0; color: var(--dim); padding: 0 10px; cursor: pointer; font-size: 12px; }
+.chat-del:hover, .chat-del:focus-visible { color: var(--err); }
+
+/* features locked by plan (server enforces; this is only a hint) */
+.btn.locked { opacity: .6; }
+.btn.locked .btn-label::before { content: "🔒 "; }
+.mic.locked { opacity: .45; }

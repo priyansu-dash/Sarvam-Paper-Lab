@@ -15,12 +15,26 @@ from pypdf import PdfWriter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Use a throwaway SQLite DB so this never touches the real (e.g. Neon) database.
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp(prefix='paperlab-it-')}/it.db"
+os.environ["DATABASE_URL_DIRECT"] = ""
+
 from main import app  # noqa: E402
 import auth  # noqa: E402
+import migrate  # noqa: E402
+from db import SessionLocal  # noqa: E402
 from models import Role, User  # noqa: E402
 
-# This script exercises the Sarvam pipeline, not auth: act as a fixed admin user.
-app.dependency_overrides[auth.current_user] = lambda: User(id=0, username="integration", role=Role.admin)
+# This script exercises the Sarvam pipeline, not auth: act as an admin (no credit limit).
+migrate.upgrade_to_head()
+with SessionLocal() as _db:
+    _admin = User(username="integration", password_hash="!", role=Role.admin)
+    _db.add(_admin)
+    _db.commit()
+app.dependency_overrides[auth.current_user] = lambda: _admin
 import paper_store  # noqa: E402
 import pdf_chunker  # noqa: E402
 
@@ -105,14 +119,11 @@ async def run_tests() -> bool:
 
         # 6. Grounded Q&A against a test paper
         print("\nTest 6: POST /api/ask (Grounded Q&A)...")
-        test_paper = paper_store.create("transformer_paper.pdf")
-        test_paper.state = "ready"
-        test_paper.stage = "Ready"
-        test_paper.text = sample_text
-        paper_store.save(test_paper)
+        test_paper = paper_store.create(_admin.id, "transformer_paper.pdf", 1, 1, max_chats=5)
+        paper_store.update_fields(test_paper.id, state="ready", stage="Ready", text=sample_text)
 
         res = await client.post("/api/ask", json={
-            "paper_id": test_paper.paper_id,
+            "paper_id": test_paper.id,
             "question": "Does the Transformer use recurrence or recurrent layers?"
         })
         data = res.json()

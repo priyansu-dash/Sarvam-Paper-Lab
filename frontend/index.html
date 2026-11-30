@@ -22,6 +22,10 @@
     <div class="sys" id="sys-status">
       <span class="sys-item"><span class="dot" id="dot-key"></span><span id="sys-key">checking key…</span></span>
       <span class="sys-item mono dim" id="sys-models">—</span>
+      <span class="sys-item credits" id="credits" hidden title="Credits refill daily at 00:00 UTC">
+        <span class="credit-bar" aria-hidden="true"><span id="credit-fill"></span></span>
+        <span id="credit-text">—</span>
+      </span>
       <span class="user-badge" id="user-badge" hidden>
         <span id="user-name"></span><span class="role" id="user-role"></span>
         <button type="button" class="btn small ghost" id="btn-logout">Log out</button>
@@ -37,6 +41,15 @@
       <div class="panel-head">
         <h2 id="h-summary"><span class="idx">01</span> ingest <span class="dim">→</span> summarize <span class="dim">→</span> speak</h2>
         <span class="chip mono" id="paper-state-chip">idle</span>
+      </div>
+
+      <!-- Saved chats (max 5 per user) -->
+      <div class="chats" id="chats-box" hidden>
+        <div class="row between">
+          <span class="mono small dim">your chats <span id="chats-count">0/5</span></span>
+          <span class="mono small warn-text" id="chats-full" hidden>limit reached: delete a chat to upload a new paper</span>
+        </div>
+        <ul class="chat-list" id="chat-list"></ul>
       </div>
 
       <!-- Upload -->

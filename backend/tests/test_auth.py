@@ -114,6 +114,7 @@ def test_deleted_user_session_is_invalid(client):
     ("post", "/api/upload"), ("get", "/api/papers/abc"), ("post", "/api/summarize"),
     ("post", "/api/tts"), ("post", "/api/tts/stream"), ("get", "/api/tts/stream/tok"),
     ("post", "/api/transcribe"), ("post", "/api/ask"), ("post", "/api/papers/abc/reset"),
+    ("get", "/api/chats"), ("get", "/api/chats/abc"), ("delete", "/api/chats/abc"), ("get", "/api/me/usage"),
 ])
 def test_feature_routes_require_login(client, method, path):
     r = getattr(client, method)(path)

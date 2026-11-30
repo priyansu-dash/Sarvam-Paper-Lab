@@ -13,6 +13,12 @@ Routes
   GET  /api/tts/stream/{token}     streamed audio/mpeg proxied from Sarvam
   POST /api/transcribe             audio (<=30s) -> {transcript, language_code}
   POST /api/ask                    {paper_id, question} -> grounded {answer}
+  POST /api/papers/{paper_id}/reset clear the chat's Q&A history
+  GET  /api/chats                  the user's chats (max 5 per user)
+  GET  /api/chats/{paper_id}       one chat with summary + message history
+  DELETE /api/chats/{paper_id}     delete a chat (frees a slot)
+  GET  /api/me/usage               plan, credits left, recent usage
+  GET  /api/plans                  public tier catalogue
   /api/auth/*                      register / login / logout / me (see auth.py)
 
 Every /api route except /api/health and /api/auth/* requires a logged-in session.
@@ -28,6 +34,7 @@ import secrets
 import sys
 import time
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -44,11 +51,15 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import auth
+import billing
 import migrate
 import paper_store
+import plans
 import pdf_chunker
 import sarvam_client as sarvam
 import text_utils
+from models import User
+from plans import Feature
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -79,6 +90,9 @@ async def lifespan(_: FastAPI):
         log.warning("SARVAM_API_KEY is not set — copy .env.example to .env and add your key.")
     auth.jwt_secret()  # fail fast if JWT_SECRET is missing/weak
     migrate.upgrade_to_head()
+    n = await asyncio.to_thread(paper_store.fail_interrupted)
+    if n:
+        log.warning("Marked %d paper(s) interrupted by the last restart as failed.", n)
     yield
     await sarvam.aclose()
 
@@ -86,8 +100,8 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Sarvam Research Assistant", lifespan=lifespan)
 app.include_router(auth.router)
 
-# Applied to every protected route.
-AUTH = [Depends(auth.current_user)]
+# Injected into every protected route.
+CurrentUser = Depends(auth.current_user)
 
 
 @app.middleware("http")
@@ -155,13 +169,30 @@ def fail(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
-def require_ready_paper(paper_id: str) -> paper_store.Paper:
-    paper = paper_store.get(paper_id)
+async def get_owned_paper(paper_id: str, user: User):
+    """404 (not 403) for other users' papers, so their existence isn't revealed."""
+    paper = await asyncio.to_thread(paper_store.get, paper_id, user.id)
     if paper is None:
         raise fail(404, "paper_not_found", "Unknown paper_id. Upload the paper again.")
+    return paper
+
+
+async def require_ready_paper(paper_id: str, user: User):
+    paper = await get_owned_paper(paper_id, user)
     if paper.state != "ready":
         raise fail(409, "paper_not_ready", f"Paper is not ready yet (state: {paper.state}).")
     return paper
+
+
+@asynccontextmanager
+async def spend(user: User, feature: str):
+    """Charge credits for `feature`; refund them if the work inside the block fails."""
+    cost = await asyncio.to_thread(billing.charge, user, feature)
+    try:
+        yield
+    except BaseException:
+        await asyncio.to_thread(billing.refund, user.id, feature, cost)
+        raise
 
 
 # --------------------------------------------------------------------------
@@ -180,8 +211,9 @@ async def health():
 # --------------------------------------------------------------------------
 # Phase 2 — Upload + chunked OCR (Document Intelligence)
 # --------------------------------------------------------------------------
-@app.post("/api/upload", status_code=202, dependencies=AUTH)
-async def upload(file: UploadFile = File(...)):
+@app.post("/api/upload", status_code=202)
+async def upload(file: UploadFile = File(...), user: User = CurrentUser):
+    plan = billing.require_feature(user, Feature.UPLOAD)
     name = file.filename or "paper.pdf"
     if not (name.lower().endswith(".pdf") or file.content_type == "application/pdf"):
         raise fail(400, "unsupported_file", "Please upload a PDF file.")
@@ -199,29 +231,54 @@ async def upload(file: UploadFile = File(...)):
     except pdf_chunker.PdfChunkError as exc:
         raise fail(400, "bad_pdf", str(exc))
 
-    paper = paper_store.create(name)
-    paper.page_count = sum(c[2] for c in chunks)
-    paper.chunk_count = len(chunks)
-    paper.stage = "Waiting for OCR slot"
-    task = asyncio.create_task(_run_ocr(paper, chunks))
+    page_count = sum(c[2] for c in chunks)
+    if plan.max_pages is not None and page_count > plan.max_pages:
+        raise fail(413, "page_limit",
+                   f"This paper has {page_count} pages; the {plan.name} plan allows up to {plan.max_pages}. "
+                   "Upgrade to Pro for longer papers.")
+
+    try:
+        paper = await asyncio.to_thread(
+            paper_store.create, user.id, name, page_count, len(chunks), plan.max_chats)
+    except paper_store.ChatLimitReached:
+        raise fail(409, "chat_limit_reached",
+                   f"You already have {plan.max_chats} chats. Delete one to upload a new paper.")
+    try:
+        cost = await asyncio.to_thread(billing.charge, user, Feature.UPLOAD)
+    except HTTPException:
+        await asyncio.to_thread(paper_store.delete_paper, paper.id, user.id)
+        raise
+
+    _live[paper.id] = {"stage": paper.stage, "chunks_done": 0}
+    task = asyncio.create_task(_run_ocr(paper.id, paper.filename, chunks, user.id, cost))
     _bg_tasks.add(task)
     task.add_done_callback(_bg_tasks.discard)
-    log.info("Paper %s: %d pages -> %d chunk(s)", paper.paper_id, paper.page_count, paper.chunk_count)
-    return paper.public()
+    log.info("Paper %s: %d pages -> %d chunk(s)", paper.id, page_count, len(chunks))
+    return paper_store.public(paper)
 
 
-@app.get("/api/papers/{paper_id}", dependencies=AUTH)
-async def paper_status(paper_id: str):
-    paper = paper_store.get(paper_id)
-    if paper is None:
-        raise fail(404, "paper_not_found", "Unknown paper_id.")
-    return paper.public()
+# OCR progress is kept in memory (it changes every few seconds) and persisted on state changes.
+_live: dict[str, dict[str, Any]] = {}
 
 
-async def _run_ocr(paper: paper_store.Paper, chunks: list[tuple[bytes, int, int]]) -> None:
-    """Sequentially OCR each <=10-page chunk and re-assemble Markdown in page order."""
+@app.get("/api/papers/{paper_id}")
+async def paper_status(paper_id: str, user: User = CurrentUser):
+    paper = await get_owned_paper(paper_id, user)
+    out = paper_store.public(paper)
+    if paper.state in ("queued", "processing") and paper.id in _live:
+        out.update(_live[paper.id])
+    return out
+
+
+async def _run_ocr(paper_id: str, filename: str, chunks: list[tuple[bytes, int, int]],
+                   user_id: int, cost: int) -> None:
+    """Sequentially OCR each <=10-page chunk and re-assemble Markdown in page order.
+    Results are written to the DB; if OCR fails entirely the upload credits are refunded."""
+    live = _live.setdefault(paper_id, {"stage": "Waiting for OCR slot", "chunks_done": 0})
+    warnings: list[str] = []
+    save = partial(asyncio.to_thread, paper_store.update_fields, paper_id)
     async with OCR_SEMAPHORE:
-        paper.state = "processing"
+        await save(state="processing")
         parts: list[tuple[int, str]] = []
         failed_chunks = 0
         last_create = 0.0
@@ -236,56 +293,60 @@ async def _run_ocr(paper: paper_store.Paper, chunks: list[tuple[bytes, int, int]
                     await asyncio.sleep(gap)
                 last_create = time.monotonic()
 
-                paper.stage = f"Uploading chunk {idx + 1}/{len(chunks)} ({label})"
-                fname = f"{Path(paper.filename).stem}_p{first}-{last}.pdf"
+                live["stage"] = f"Uploading chunk {idx + 1}/{len(chunks)} ({label})"
+                fname = f"{Path(filename).stem}_p{first}-{last}.pdf"
                 job_id = await sarvam.digitise_create(chunk_bytes, fname, language="en-IN")
 
                 def progress(st: dict[str, Any], i=idx, lbl=label):
                     u = st.get("usage") or {}
                     done, total = u.get("pages_processed"), u.get("pages_total")
                     extra = f" · {done}/{total} pages" if total else ""
-                    paper.stage = f"OCR chunk {i + 1}/{len(chunks)} ({lbl}) · {st.get('status', '…')}{extra}"
+                    live["stage"] = f"OCR chunk {i + 1}/{len(chunks)} ({lbl}) · {st.get('status', '…')}{extra}"
 
                 status = await sarvam.digitise_wait(job_id, poll_interval=OCR_POLL_SECONDS,
                                                     timeout=OCR_CHUNK_TIMEOUT, on_progress=progress)
                 st = (status.get("status") or "").lower()
                 if st in ("failed", "rejected"):
                     failed_chunks += 1
-                    paper.warnings.append(f"OCR {st} for {label}; those pages are missing.")
+                    warnings.append(f"OCR {st} for {label}; those pages are missing.")
                     parts.append((start, f"\n\n> [Pages {first}–{last} could not be extracted]\n\n"))
-                    log.warning("Paper %s chunk %d %s", paper.paper_id, idx, st)
+                    log.warning("Paper %s chunk %d %s", paper_id, idx, st)
                 else:
                     md, _ = await sarvam.digitise_results_markdown(job_id)
                     if st == "partially_completed":
                         u = status.get("usage") or {}
-                        paper.warnings.append(
+                        warnings.append(
                             f"OCR partially completed for {label} "
                             f"({u.get('pages_failed', '?')} page(s) failed).")
-                        log.warning("Paper %s chunk %d partially completed", paper.paper_id, idx)
+                        log.warning("Paper %s chunk %d partially completed", paper_id, idx)
                     parts.append((start, md))
-                paper.chunks_done = idx + 1
+                live["chunks_done"] = idx + 1
 
             if failed_chunks == len(chunks):
                 raise sarvam.SarvamError(502, "ocr_failed", "OCR failed for every page of the document.")
 
             parts.sort(key=lambda p: p[0])  # ascending page order
-            paper.text = "\n\n".join(p[1].strip() for p in parts if p[1].strip())
-            if not paper.text.strip():
+            text = "\n\n".join(p[1].strip() for p in parts if p[1].strip())
+            if not text.strip():
                 raise sarvam.SarvamError(502, "ocr_empty", "OCR finished but returned no text.")
 
-            paper.keyterms = text_utils.extract_keyterms(paper.text)
-            paper.state = "ready"
-            paper.stage = "Ready"
-            paper_store.save(paper)
-            log.info("Paper %s ready: %d chars", paper.paper_id, len(paper.text))
-        except sarvam.SarvamError as exc:
-            paper.state, paper.stage = "failed", "Failed"
-            paper.error = {"code": exc.code, "message": exc.message}
-            log.error("Paper %s OCR failed: %s", paper.paper_id, exc.message)
+            await save(text=text, keyterms=text_utils.extract_keyterms(text), warnings=warnings,
+                       chunks_done=len(chunks), state="ready", stage="Ready")
+            log.info("Paper %s ready: %d chars", paper_id, len(text))
         except Exception as exc:  # noqa: BLE001
-            paper.state, paper.stage = "failed", "Failed"
-            paper.error = {"code": "internal_error", "message": "OCR pipeline crashed on the server."}
-            log.exception("Paper %s OCR crashed: %s", paper.paper_id, exc)
+            if isinstance(exc, sarvam.SarvamError):
+                error = {"code": exc.code, "message": exc.message}
+                log.error("Paper %s OCR failed: %s", paper_id, exc.message)
+            else:
+                error = {"code": "internal_error", "message": "OCR pipeline crashed on the server."}
+                log.exception("Paper %s OCR crashed: %s", paper_id, exc)
+            try:
+                await save(state="failed", stage="Failed", error=error, warnings=warnings)
+                await asyncio.to_thread(billing.refund, user_id, Feature.UPLOAD, cost)
+            except Exception:  # noqa: BLE001
+                log.exception("Paper %s: could not record OCR failure", paper_id)
+        finally:
+            _live.pop(paper_id, None)
 
 
 # --------------------------------------------------------------------------
@@ -326,11 +387,11 @@ class SummarizeIn(BaseModel):
     force: bool = False
 
 
-@app.post("/api/summarize", dependencies=AUTH)
-async def summarize(body: SummarizeIn):
+@app.post("/api/summarize")
+async def summarize(body: SummarizeIn, user: User = CurrentUser):
     paper = None
     if body.paper_id:
-        paper = require_ready_paper(body.paper_id)
+        paper = await require_ready_paper(body.paper_id, user)
         if paper.summary and not body.force:
             return {"summary": paper.summary, "cached": True, "strategy": "cached"}
         text = paper.text
@@ -339,16 +400,16 @@ async def summarize(body: SummarizeIn):
     else:
         raise fail(400, "missing_input", "Provide either paper_id or text.")
 
-    if len(text) <= SINGLE_PASS_CHAR_BUDGET:
-        strategy = "single-pass"
-        summary = await _summarize_once(text)
-    else:
-        strategy = "map-reduce"
-        summary = await _summarize_map_reduce(text)
+    async with spend(user, Feature.SUMMARIZE):
+        if len(text) <= SINGLE_PASS_CHAR_BUDGET:
+            strategy = "single-pass"
+            summary = await _summarize_once(text)
+        else:
+            strategy = "map-reduce"
+            summary = await _summarize_map_reduce(text)
 
     if paper:
-        paper.summary = summary
-        paper_store.save(paper)
+        await asyncio.to_thread(paper_store.update_fields, paper.id, summary=summary)
     return {"summary": summary, "cached": False, "strategy": strategy}
 
 
@@ -416,8 +477,8 @@ class TTSIn(BaseModel):
     pace: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
-@app.post("/api/tts", dependencies=AUTH)
-async def tts(body: TTSIn):
+@app.post("/api/tts")
+async def tts(body: TTSIn, user: User = CurrentUser):
     """REST TTS. Long text is split at sentence boundaries into <=2500-char calls; the decoded
     MP3 segments are concatenated (MP3 frames concatenate cleanly) and returned as audio/mpeg."""
     prose = text_utils.strip_markdown(body.text)
@@ -433,7 +494,8 @@ async def tts(body: TTSIn):
                                         speaker=body.speaker, codec="mp3", pace=body.pace)
             return base64.b64decode(b64)  # REST returns base64 — must decode (§7.6)
 
-    segments = await asyncio.gather(*(one(p) for p in pieces))
+    async with spend(user, Feature.TTS):
+        segments = await asyncio.gather(*(one(p) for p in pieces))
     audio = b"".join(segments)
     return Response(content=audio, media_type="audio/mpeg",
                     headers={"X-TTS-Segments": str(len(pieces)), "Cache-Control": "no-store"})
@@ -444,16 +506,19 @@ _stream_tokens: dict[str, tuple[float, dict[str, Any]]] = {}
 STREAM_TOKEN_TTL = 600
 
 
-@app.post("/api/tts/stream", dependencies=AUTH)
-async def tts_stream_create(body: TTSIn):
+@app.post("/api/tts/stream")
+async def tts_stream_create(body: TTSIn, user: User = CurrentUser):
+    billing.require_feature(user, Feature.TTS)
     prose = text_utils.strip_markdown(body.text)
     if not prose:
         raise fail(400, "empty_text", "Nothing to speak after cleaning the text.")
     now = time.time()
     for k in [k for k, (ts, _) in _stream_tokens.items() if now - ts > STREAM_TOKEN_TTL]:
         _stream_tokens.pop(k, None)
+    await asyncio.to_thread(billing.charge, user, Feature.TTS)
     token = secrets.token_urlsafe(16)
     _stream_tokens[token] = (now, {
+        "user_id": user.id,  # a token only plays for the user who paid for it
         "text": prose[: sarvam.TTS_STREAM_MAX_CHARS],
         "language_code": body.language_code,
         "speaker": body.speaker,
@@ -462,10 +527,10 @@ async def tts_stream_create(body: TTSIn):
     return {"stream_url": f"/api/tts/stream/{token}", "truncated": len(prose) > sarvam.TTS_STREAM_MAX_CHARS}
 
 
-@app.get("/api/tts/stream/{token}", dependencies=AUTH)
-async def tts_stream_play(token: str):
+@app.get("/api/tts/stream/{token}")
+async def tts_stream_play(token: str, user: User = CurrentUser):
     entry = _stream_tokens.get(token)
-    if not entry or time.time() - entry[0] > STREAM_TOKEN_TTL:
+    if not entry or time.time() - entry[0] > STREAM_TOKEN_TTL or entry[1]["user_id"] != user.id:
         raise fail(404, "stream_expired", "Audio stream link expired.")
     params = entry[1]
     gen = sarvam.tts_stream(params["text"], language_code=params["language_code"],
@@ -487,8 +552,10 @@ async def tts_stream_play(token: str):
 # --------------------------------------------------------------------------
 # Phase 4 — Speech-to-Text
 # --------------------------------------------------------------------------
-@app.post("/api/transcribe", dependencies=AUTH)
-async def transcribe(file: UploadFile = File(...), paper_id: str | None = Form(default=None)):
+@app.post("/api/transcribe")
+async def transcribe(file: UploadFile = File(...), paper_id: str | None = Form(default=None),
+                     user: User = CurrentUser):
+    billing.require_feature(user, Feature.TRANSCRIBE)
     audio = await file.read()
     if not audio:
         raise fail(400, "empty_audio", "No audio received.")
@@ -503,11 +570,12 @@ async def transcribe(file: UploadFile = File(...), paper_id: str | None = Form(d
 
     keyterms: list[str] = []
     if paper_id:
-        paper = paper_store.get(paper_id)
+        paper = await asyncio.to_thread(paper_store.get, paper_id, user.id)
         if paper and paper.state == "ready":
-            keyterms = paper.keyterms
+            keyterms = paper.keyterms or []
 
-    res = await sarvam.transcribe(audio, file.filename or "question.wav", ctype, keyterms=keyterms)
+    async with spend(user, Feature.TRANSCRIBE):
+        res = await sarvam.transcribe(audio, file.filename or "question.wav", ctype, keyterms=keyterms)
     if not res["transcript"].strip():
         raise fail(422, "no_speech", "Couldn't hear a question — try speaking closer to the mic.")
     return {**res, "duration": duration}
@@ -552,11 +620,11 @@ class AskIn(BaseModel):
     reset_history: bool = False
 
 
-@app.post("/api/ask", dependencies=AUTH)
-async def ask(body: AskIn):
-    paper = require_ready_paper(body.paper_id)
+@app.post("/api/ask")
+async def ask(body: AskIn, user: User = CurrentUser):
+    paper = await require_ready_paper(body.paper_id, user)
     if body.reset_history:
-        paper.history.clear()
+        await asyncio.to_thread(paper_store.clear_history, paper.id)
 
     context = text_utils.select_relevant(paper.text, body.question, QA_CHAR_BUDGET)
     partial = len(context) < len(paper.text)
@@ -567,23 +635,57 @@ async def ask(body: AskIn):
             f"PAPER TEXT{' (most relevant excerpts)' if partial else ''}:\n\"\"\"\n{context}\n\"\"\""},
         {"role": "assistant", "content": "I've read the paper. Ask me anything about it."},
     ]
-    messages += paper.history[-8:]  # short memory so follow-ups work
+    messages += await asyncio.to_thread(paper_store.history, paper.id, 8)  # short memory for follow-ups
     messages.append({"role": "user", "content": body.question.strip()})
 
-    res = await sarvam.chat(messages, max_tokens=2500, reasoning_effort="low", temperature=0.3)
-    answer = _ensure_content(res, "answer")
+    async with spend(user, Feature.ASK):
+        res = await sarvam.chat(messages, max_tokens=2500, reasoning_effort="low", temperature=0.3)
+        answer = _ensure_content(res, "answer")
 
-    paper.history += [{"role": "user", "content": body.question.strip()},
-                      {"role": "assistant", "content": answer}]
-    paper.history = paper.history[-16:]
+    await asyncio.to_thread(paper_store.add_turn, paper.id, body.question.strip(), answer)
     return {"answer": answer, "used_excerpts": partial}
 
 
-@app.post("/api/papers/{paper_id}/reset", dependencies=AUTH)
-async def reset_history(paper_id: str):
-    paper = require_ready_paper(paper_id)
-    paper.history.clear()
+@app.post("/api/papers/{paper_id}/reset")
+async def reset_history(paper_id: str, user: User = CurrentUser):
+    paper = await get_owned_paper(paper_id, user)
+    await asyncio.to_thread(paper_store.clear_history, paper.id)
     return {"ok": True}
+
+
+# --------------------------------------------------------------------------
+# Chats (max plans.MAX_CHATS per user), usage, plans
+# --------------------------------------------------------------------------
+@app.get("/api/chats")
+async def list_chats(user: User = CurrentUser):
+    chats = await asyncio.to_thread(paper_store.list_for, user.id)
+    return {"chats": chats, "max_chats": plans.plan_for(user.role).max_chats}
+
+
+@app.get("/api/chats/{paper_id}")
+async def get_chat(paper_id: str, user: User = CurrentUser):
+    paper = await get_owned_paper(paper_id, user)
+    out = paper_store.public(paper)
+    out["summary"] = paper.summary
+    out["messages"] = await asyncio.to_thread(paper_store.history, paper.id)
+    return out
+
+
+@app.delete("/api/chats/{paper_id}")
+async def delete_chat(paper_id: str, user: User = CurrentUser):
+    if not await asyncio.to_thread(paper_store.delete_paper, paper_id, user.id):
+        raise fail(404, "paper_not_found", "Unknown paper_id.")
+    return {"ok": True}
+
+
+@app.get("/api/me/usage")
+async def my_usage(user: User = CurrentUser):
+    return await asyncio.to_thread(billing.usage, user)
+
+
+@app.get("/api/plans")
+async def list_plans():
+    return {"plans": plans.public_catalog(), "costs": plans.COSTS}
 
 
 # --------------------------------------------------------------------------

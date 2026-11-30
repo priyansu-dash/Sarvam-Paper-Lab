@@ -28,7 +28,7 @@ A web application powered by the **Sarvam AI** stack that allows users to ingest
 │  - Push-to-Talk (16kHz PCM WAV) │ ────────► │  - Holds SARVAM_API_KEY (.env)  │ ────────► │  - Document AI (OCR)    │
 │  - Segmented OCR Progress       │           │  - In-Memory PDF Chunker        │           │  - Sarvam-105B (Chat)   │
 │  - Markdown & Audio Player      │ ◄──────── │  - Rate-limiting & Token Budget │ ◄──────── │  - Saaras:v4 (STT)      │
-│  - Pipeline Status Console      │           │  - Paper Cache (data/papers/)   │           │  - Bulbul:v4-flash (TTS)│
+│  - Pipeline Status Console      │           │  - Postgres/SQLite (SQLAlchemy) │           │  - Bulbul:v4-flash (TTS)│
 └─────────────────────────────────┘           └─────────────────────────────────┘           └─────────────────────────┘
 ```
 
@@ -46,19 +46,21 @@ All commands and file references are run from the project root directory:
 .gitignore
 README.md  DECISIONS.md  AGENT_CONTEXT.md
 backend/
-  main.py
-  sarvam_client.py
-  pdf_chunker.py
-  paper_store.py
-  text_utils.py
-  smoke_test.py
-  test_integration.py
-  requirements.txt
+  main.py                 routes, OCR pipeline, prompts
+  auth.py                 accounts, password hashing, JWT cookie sessions, rate limits
+  billing.py              credit charge / refund / daily refill
+  plans.py                tiers, feature access and credit costs
+  paper_store.py          chats (papers + messages), owner-scoped
+  db.py  models.py        SQLAlchemy engine + ORM models
+  migrations/             Alembic migrations
+  create_admin.py         admin bootstrap CLI
+  sarvam_client.py  pdf_chunker.py  text_utils.py
+  tests/                  pytest suite
+  smoke_test.py  test_integration.py
 frontend/
-  index.html
-  app.js
-  styles.css
-data/papers/              (storage directory for cached extracted text)
+  index.html  app.js  styles.css
+  login.html  login.js
+data/app.db               (local SQLite database when DATABASE_URL is unset)
 ```
 
 ---
@@ -154,8 +156,25 @@ cd backend && python -m pytest
 | `/api/transcribe` | POST | Transcribes audio via `saaras:v4` with paper keyterm biasing |
 | `/api/ask` | POST | Grounded Q&A against the paper via Sarvam-105B |
 | `/api/papers/{paper_id}/reset` | POST | Resets conversational memory for a paper |
+| `/api/chats` | GET | Your chats (max 5) |
+| `/api/chats/{paper_id}` | GET / DELETE | Reopen a chat with its summary and history, or delete it |
+| `/api/me/usage` | GET | Plan, credits remaining, recent usage |
+| `/api/plans` | GET | Public tier catalogue |
 
-All routes except `/api/health` and `/api/auth/*` require a signed-in session.
+All routes except `/api/health`, `/api/plans` and `/api/auth/*` require a signed-in session.
+
+### Plans and credits
+
+| | Free | Pro | Admin |
+|---|---|---|---|
+| Credits per day (refill 00:00 UTC) | 15 | 40 | unlimited |
+| Upload + OCR / summary / Q&A | ✓ | ✓ | ✓ |
+| Read-aloud (TTS) and voice questions (STT) | — | ✓ | ✓ |
+| Max pages per paper | 30 | — | — |
+| Saved chats | 5 | 5 | 5 |
+
+Costs: upload + OCR 3, summary 2 (free when cached), question 1, TTS 1, STT 1.
+Credits are charged atomically and refunded automatically if the upstream call fails.
 
 ---
 

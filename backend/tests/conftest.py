@@ -10,6 +10,7 @@ from pathlib import Path
 # Must be set before the app modules are imported.
 _TMP = tempfile.mkdtemp(prefix="paperlab-test-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP}/test.db"
+os.environ["DATABASE_URL_DIRECT"] = ""  # never fall through to a real (e.g. Neon) DB from .env
 os.environ["JWT_SECRET"] = "test-secret-" + "x" * 40
 os.environ["COOKIE_SECURE"] = "false"  # TestClient talks plain http://testserver
 os.environ.setdefault("SARVAM_API_KEY", "test-key")
