@@ -125,15 +125,22 @@
   loadUsage();
 
   // ---------------------------------------------------------------- health
-  (async function health() {
+  (async function status() {
     try {
-      const h = await api("/api/health");
-      $("dot-key").className = "dot " + (h.key_configured ? "ok" : "bad");
-      $("sys-key").textContent = h.key_configured ? "api key: configured" : "api key: MISSING (.env)";
-      $("sys-models").textContent = `${h.models.chat} · ${h.models.stt} · ${h.models.tts}`;
-      log(`backend online — ${h.models.chat}, ${h.models.stt}, ${h.models.tts}`, h.key_configured ? "ok" : "warn");
-      if (!h.key_configured) toast("SARVAM_API_KEY is not set on the server. Add it to .env and restart.");
+      const h = await api("/api/status");
+      const m = `${h.models.chat} · ${h.models.stt} · ${h.models.tts}`;
+      $("sys-models").textContent = m;
+      if ("key_configured" in h) {  // only sent to admins
+        $("dot-key").className = "dot " + (h.key_configured ? "ok" : "bad");
+        $("sys-key").textContent = h.key_configured ? "api key: configured" : "api key: MISSING (.env)";
+        if (!h.key_configured) toast("SARVAM_API_KEY is not set on the server. Add it to .env and restart.");
+      } else {
+        $("dot-key").className = "dot ok";
+        $("sys-key").textContent = "online";
+      }
+      log(`backend online: ${m}`, "ok");
     } catch (e) {
+      if (e.status === 401) return;
       $("dot-key").className = "dot bad";
       $("sys-key").textContent = "backend offline";
       log(e.message, "err");
@@ -351,7 +358,7 @@
     const btn = $("btn-summarize");
     setBtnLoading(btn, true, "Summarizing");
     $("summary-box").classList.remove("hidden");
-    $("summary-content").innerHTML = `<div class="skeleton">${[92, 78, 85, 60, 88, 70, 40].map((w) => `<i style="width:${w}%"></i>`).join("")}</div>`;
+    $("summary-content").innerHTML = `<div class="skeleton">${"<i></i>".repeat(7)}</div>`;
     $("summary-meta").textContent = "sarvam-105b · reading the paper…";
     log(force ? "regenerating summary…" : "summarizing with sarvam-105b…", "info");
     const t0 = performance.now();

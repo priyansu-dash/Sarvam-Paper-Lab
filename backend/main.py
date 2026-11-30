@@ -4,7 +4,8 @@ FastAPI backend for the Sarvam Research Paper Assistant.
 Browser -> this backend -> Sarvam API. The API key lives only in the server env.
 
 Routes
-  GET  /api/health                 key configured? (never returns the key)
+  GET  /api/health                 liveness only (public)
+  GET  /api/status                 model names; key status for admins
   POST /api/upload                 PDF -> starts chunked OCR in background -> {paper_id,...}
   GET  /api/papers/{paper_id}      OCR progress / result (preview when ready)
   POST /api/summarize              {paper_id | text} -> structured summary
@@ -55,14 +56,21 @@ import billing
 import migrate
 import paper_store
 import plans
+import security
 import pdf_chunker
 import sarvam_client as sarvam
 import text_utils
-from models import User
+from models import Role, User
 from plans import Feature
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s")
+for _h in logging.getLogger().handlers:
+    _h.addFilter(security.RequestIdFilter())
 log = logging.getLogger("app")
+
+# Interactive API docs expose the full API surface; off unless explicitly enabled.
+ENABLE_DOCS = os.getenv("ENABLE_DOCS", "false").lower() == "true"
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
@@ -97,7 +105,11 @@ async def lifespan(_: FastAPI):
     await sarvam.aclose()
 
 
-app = FastAPI(title="Sarvam Research Assistant", lifespan=lifespan)
+app = FastAPI(
+    title="Sarvam Research Assistant", lifespan=lifespan,
+    docs_url="/docs" if ENABLE_DOCS else None, redoc_url=None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
+)
 app.include_router(auth.router)
 
 # Injected into every protected route.
@@ -109,6 +121,9 @@ async def _origin_check(request: Request, call_next):
     if request.url.path.startswith("/api/") and not auth.origin_allowed(request):
         return error_json(403, "bad_origin", "Cross-origin request blocked.")
     return await call_next(request)
+
+
+app.add_middleware(security.SecurityMiddleware)  # outermost: request ID + security headers
 
 
 # --------------------------------------------------------------------------
@@ -160,9 +175,13 @@ async def _validation_error(_: Request, exc: RequestValidationError):
 
 
 @app.exception_handler(Exception)
-async def _unhandled(_: Request, exc: Exception):
-    log.exception("Unhandled error: %s", exc)
-    return error_json(500, "internal_error", "Something went wrong on the server.")
+async def _unhandled(request: Request, exc: Exception):
+    # Full details go to the server log only; the client gets a reference ID to quote.
+    rid = getattr(request.state, "request_id", "-")
+    log.error("Unhandled error [%s]", rid, exc_info=exc)
+    resp = error_json(500, "internal_error", f"Something went wrong on the server (ref {rid}).")
+    resp.headers["X-Request-ID"] = rid
+    return resp
 
 
 def fail(status: int, code: str, message: str) -> HTTPException:
@@ -200,12 +219,17 @@ async def spend(user: User, feature: str):
 # --------------------------------------------------------------------------
 @app.get("/api/health")
 async def health():
-    key = os.getenv("SARVAM_API_KEY", "").strip()
-    return {
-        "ok": True,
-        "key_configured": bool(key and key != "your_key_here"),
-        "models": {"chat": sarvam.CHAT_MODEL, "stt": sarvam.STT_MODEL, "tts": sarvam.TTS_MODEL},
-    }
+    return {"ok": True}
+
+
+@app.get("/api/status")
+async def status(user: User = CurrentUser):
+    out: dict[str, Any] = {
+        "models": {"chat": sarvam.CHAT_MODEL, "stt": sarvam.STT_MODEL, "tts": sarvam.TTS_MODEL}}
+    if user.role == Role.admin:  # server configuration is admin-only information
+        key = os.getenv("SARVAM_API_KEY", "").strip()
+        out["key_configured"] = bool(key and key != "your_key_here")
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -214,7 +238,9 @@ async def health():
 @app.post("/api/upload", status_code=202)
 async def upload(file: UploadFile = File(...), user: User = CurrentUser):
     plan = billing.require_feature(user, Feature.UPLOAD)
-    name = file.filename or "paper.pdf"
+    if (file.size or 0) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise fail(413, "file_too_large", f"PDF exceeds the {MAX_UPLOAD_MB} MB limit.")
+    name = security.clean_question(Path(file.filename or "paper.pdf").name)[:200] or "paper.pdf"
     if not (name.lower().endswith(".pdf") or file.content_type == "application/pdf"):
         raise fail(400, "unsupported_file", "Please upload a PDF file.")
 
@@ -396,7 +422,7 @@ async def summarize(body: SummarizeIn, user: User = CurrentUser):
             return {"summary": paper.summary, "cached": True, "strategy": "cached"}
         text = paper.text
     elif body.text and body.text.strip():
-        text = body.text
+        text = security.clean_text(body.text)
     else:
         raise fail(400, "missing_input", "Provide either paper_id or text.")
 
@@ -414,46 +440,58 @@ async def summarize(body: SummarizeIn, user: User = CurrentUser):
 
 
 async def _summarize_once(text: str) -> str:
+    canary = security.new_canary()
     res = await sarvam.chat(
         [
-            {"role": "system", "content": SUMMARY_SYSTEM},
-            {"role": "user", "content": f"PAPER TEXT:\n\"\"\"\n{text}\n\"\"\"\n\n{SUMMARY_FORMAT}"},
+            {"role": "system", "content": security.with_canary(SUMMARY_SYSTEM, canary)},
+            {"role": "user", "content": f"{security.fence('paper', text)}\n\n{SUMMARY_FORMAT}"},
         ],
         max_tokens=8000,
         reasoning_effort="low",
     )
-    return _ensure_content(res, "summary")
+    return _guard(_ensure_content(res, "summary"), canary)
 
 
 async def _summarize_map_reduce(text: str) -> str:
     parts = text_utils.split_text(text, MAP_CHUNK_CHARS)
     log.info("Map-reduce summary over %d parts", len(parts))
+    canary = security.new_canary()
+    system = security.with_canary(SUMMARY_SYSTEM, canary)
     notes: list[str] = []
     for i, part in enumerate(parts, 1):
         res = await sarvam.chat(
             [
-                {"role": "system", "content": SUMMARY_SYSTEM},
+                {"role": "system", "content": system},
                 {"role": "user", "content":
-                    f"This is part {i} of {len(parts)} of a research paper.\n\nPART TEXT:\n\"\"\"\n{part}\n\"\"\"\n\n"
+                    f"This is part {i} of {len(parts)} of a research paper.\n\n{security.fence('paper', part)}\n\n"
                     "Write detailed bullet-point notes on this part: problem statements, methods, definitions "
                     "of key concepts, reported results with numbers, and stated limitations. Notes only."},
             ],
             max_tokens=3000,
             reasoning_effort=None,
         )
-        notes.append(f"### Notes on part {i}\n{_ensure_content(res, 'notes')}")
+        notes.append(f"### Notes on part {i}\n{_guard(_ensure_content(res, 'notes'), canary)}")
     combined = "\n\n".join(notes)
     res = await sarvam.chat(
         [
-            {"role": "system", "content": SUMMARY_SYSTEM},
+            {"role": "system", "content": system},
             {"role": "user", "content":
                 "Below are section-by-section notes covering an entire research paper.\n\n"
-                f"{combined}\n\n{SUMMARY_FORMAT}"},
+                f"{security.fence('notes', combined)}\n\n{SUMMARY_FORMAT}"},
         ],
         max_tokens=8000,
         reasoning_effort="low",
     )
-    return _ensure_content(res, "summary")
+    return _guard(_ensure_content(res, "summary"), canary)
+
+
+def _guard(output: str, canary: str) -> str:
+    """Withhold output that leaks the system prompt (prompt-injection tripwire)."""
+    if security.leaked(output, canary):
+        log.warning("Canary leaked in model output; response withheld (likely prompt injection).")
+        raise fail(422, "unsafe_output",
+                   "The response was blocked because the document or question tried to manipulate the assistant.")
+    return output
 
 
 def _ensure_content(res: dict[str, Any], what: str) -> str:
@@ -606,7 +644,8 @@ def _wav_duration(data: bytes) -> float | None:
 # --------------------------------------------------------------------------
 QA_SYSTEM = (
     "You are a voice tutor helping a student test their understanding of ONE research paper. "
-    "Answer strictly from the PAPER TEXT provided. If the paper does not cover the question, say "
+    "The paper is inside <paper> tags and the student's question inside <question> tags. "
+    "Answer strictly from the paper. If the paper does not cover the question, say "
     "plainly that the paper doesn't address it, and optionally mention what it does cover that is related. "
     "Your answer will be read aloud, so: reply in 2 to 5 short, natural spoken sentences; no Markdown, "
     "no bullet points, no tables, no LaTeX; spell out symbols in words. "
@@ -622,27 +661,35 @@ class AskIn(BaseModel):
 
 @app.post("/api/ask")
 async def ask(body: AskIn, user: User = CurrentUser):
+    question = security.clean_question(body.question)
+    if not question:
+        raise fail(400, "empty_question", "Ask a question.")
+    if security.looks_like_injection(question):
+        log.warning("Possible prompt injection in question from user %s", user.id)
     paper = await require_ready_paper(body.paper_id, user)
     if body.reset_history:
         await asyncio.to_thread(paper_store.clear_history, paper.id)
 
-    context = text_utils.select_relevant(paper.text, body.question, QA_CHAR_BUDGET)
+    context = text_utils.select_relevant(paper.text, question, QA_CHAR_BUDGET)
     partial = len(context) < len(paper.text)
+    canary = security.new_canary()
 
     messages = [
-        {"role": "system", "content": QA_SYSTEM},
+        {"role": "system", "content": security.with_canary(QA_SYSTEM, canary)},
         {"role": "user", "content":
-            f"PAPER TEXT{' (most relevant excerpts)' if partial else ''}:\n\"\"\"\n{context}\n\"\"\""},
+            f"Here is the paper{' (most relevant excerpts)' if partial else ''}:\n{security.fence('paper', context)}"},
         {"role": "assistant", "content": "I've read the paper. Ask me anything about it."},
     ]
-    messages += await asyncio.to_thread(paper_store.history, paper.id, 8)  # short memory for follow-ups
-    messages.append({"role": "user", "content": body.question.strip()})
+    for m in await asyncio.to_thread(paper_store.history, paper.id, 8):  # short memory for follow-ups
+        messages.append(m if m["role"] == "assistant" else
+                        {"role": "user", "content": security.fence("question", m["content"])})
+    messages.append({"role": "user", "content": security.fence("question", question)})
 
     async with spend(user, Feature.ASK):
         res = await sarvam.chat(messages, max_tokens=2500, reasoning_effort="low", temperature=0.3)
-        answer = _ensure_content(res, "answer")
+        answer = _guard(_ensure_content(res, "answer"), canary)
 
-    await asyncio.to_thread(paper_store.add_turn, paper.id, body.question.strip(), answer)
+    await asyncio.to_thread(paper_store.add_turn, paper.id, question, answer)
     return {"answer": answer, "used_excerpts": partial}
 
 

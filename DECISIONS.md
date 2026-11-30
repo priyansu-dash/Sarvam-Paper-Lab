@@ -86,3 +86,55 @@ This document records key design decisions and trade-offs made while building th
 - **Decision**:
   - The API key exists only in `.env` (gitignored). Frontend never accesses or receives the key.
   - The FastAPI server serves frontend static assets directly from `/`, eliminating CORS issues and cross-origin complexity.
+
+---
+
+## 9. Database: SQLite for Development, Postgres (Neon) in Deployment
+
+- **Decision**: SQLAlchemy 2 ORM with Alembic migrations. `DATABASE_URL` unset → SQLite file (`data/app.db`); set → Postgres. Deployment uses Neon's free tier: the app connects through the pooled endpoint, and migrations use `DATABASE_URL_DIRECT` (DDL should not go through PgBouncer).
+- **Rationale**:
+  - Postgres over MySQL: stronger transactional guarantees for credit accounting, JSON columns, and `pgvector` available if retrieval moves to embeddings.
+  - SQLite keeps local dev and the test suite zero-setup; models avoid backend-specific types so one codebase runs on both.
+  - Neon-specific settings: small pool, connection recycling (Neon scales to zero and drops idle connections), server-side prepared statements disabled for the pooler.
+  - Migrations run automatically at startup; tests always use a throwaway SQLite DB and can never reach the configured Neon database.
+
+---
+
+## 10. Authentication: Own JWT Sessions, Not a Third-Party Auth Provider
+
+- **Decision**: Username + password accounts. Passwords hashed with Argon2id. Sessions are short-lived (12 h) HS256 JWTs in an `HttpOnly; Secure; SameSite=Strict` cookie, not `localStorage`. The user row is re-loaded on every request.
+- **Rationale**:
+  - httpOnly cookies can't be read by page JavaScript, so an XSS bug can't steal a session; `SameSite=Strict` plus an `Origin` check blocks CSRF.
+  - Re-loading the user per request means role changes and deletions take effect immediately, despite stateless tokens.
+  - Usernames are restricted (`[a-z0-9_]{3,32}`, case-insensitive) for hygiene; passwords are **not** restricted beyond length (10–128), because limiting characters weakens passwords. SQL injection is prevented by parameterised queries, not input filtering.
+  - Admins are created only through `create_admin.py`, never through the API.
+  - No email: keeps the stack free of a mail provider. Password reset and Google OAuth are possible later additions.
+
+---
+
+## 11. Plans, Credits and Chat Limits
+
+- **Decision**: Tiers live in `plans.py` (single source of truth). Free: 15 credits/day, OCR + summary + Q&A, 30-page cap. Pro: 40 credits/day, adds TTS and STT. Admin: unlimited. Costs: upload 3, summary 2 (cached summary free), question 1, TTS 1, STT 1. Max 5 chats per user.
+- **Rationale**:
+  - **Race-safe charging**: the daily reset and the limit check are each a single conditional `UPDATE … WHERE credits_used + cost <= limit`, so concurrent requests can't overspend (covered by a multi-threaded test).
+  - **Lazy daily refill** at 00:00 UTC on the next request: no cron job or scheduler needed.
+  - **Refunds**: credits are charged before calling Sarvam and refunded if the call fails (including background OCR failures), so users never pay for errors. Every charge and refund is recorded in `usage_events`.
+  - **Chat limit**: enforced in the same transaction that creates the paper, with the user row locked (`SELECT … FOR UPDATE` on Postgres) so parallel uploads can't exceed it.
+  - Feature locks in the UI are hints only; the server enforces every check.
+
+---
+
+## 12. Threat Model and Application Security
+
+| Threat | Defence |
+|---|---|
+| **Prompt injection** (malicious question, or hidden instructions inside an uploaded PDF) | Input normalisation (strip zero-width / bidi / control chars); untrusted text fenced in `<paper>` / `<question>` / `<notes>` tags with tag break-out neutralised; system prompt declares fenced content to be data; per-request **canary token** in the system prompt, and any output containing it is withheld (and the credits refunded); injection-style phrasing logged for monitoring. Blast radius is limited: the model only ever sees the requesting user's own paper, and no secrets are in any prompt. |
+| **SQL injection** | All queries via SQLAlchemy ORM / bound parameters, no string-built SQL. Inputs validated by Pydantic. Tests send classic payloads to login and every ID-taking route. |
+| **Broken access control / IDOR** | Every paper query filters by `owner_id`; foreign IDs return 404. TTS stream tokens are bound to the user who created them. Admin role only grantable via CLI. |
+| **Credential attacks** | Argon2id hashes; login rate limit (5/min/IP) and sign-up limit (5/h/IP); generic login errors plus a dummy hash check so timing doesn't reveal valid usernames. |
+| **Session theft / CSRF** | JWT in an `HttpOnly; Secure; SameSite=Strict` cookie (unreadable by page JS); `Origin` check on state-changing requests. |
+| **XSS** | Strict CSP (`script-src 'self'`, no inline scripts or styles); model output is HTML-escaped before the tiny Markdown renderer adds formatting; all other dynamic text uses `textContent`. |
+| **Information leakage** | Unhandled errors return only a request ID (details stay in server logs); `/api/health` reveals nothing; key status is admin-only; OpenAPI docs disabled unless `ENABLE_DOCS=true`; API responses `Cache-Control: no-store`; the frontend contains no secrets (tested). Client-side JS is necessarily public, so all checks are enforced server-side. |
+| **Clickjacking / sniffing** | `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, HSTS over HTTPS. |
+| **Malicious uploads** | Size checked before reading, `%PDF` magic-byte check, page cap per plan, filename reduced to a sanitised basename. |
+| **Cost abuse** | Daily credit limits charged atomically per request; voice features gated by plan. |

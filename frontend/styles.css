@@ -391,3 +391,9 @@ kbd {
 .btn.locked { opacity: .6; }
 .btn.locked .btn-label::before { content: "🔒 "; }
 .mic.locked { opacity: .45; }
+
+/* skeleton line widths (kept in CSS so the CSP needs no inline styles) */
+.skeleton i:nth-child(1) { width: 92%; } .skeleton i:nth-child(2) { width: 78%; }
+.skeleton i:nth-child(3) { width: 85%; } .skeleton i:nth-child(4) { width: 60%; }
+.skeleton i:nth-child(5) { width: 88%; } .skeleton i:nth-child(6) { width: 70%; }
+.skeleton i:nth-child(7) { width: 40%; }

@@ -18,6 +18,15 @@ A web application powered by the **Sarvam AI** stack that allows users to ingest
    - **Grounded Conversational Reasoning (Sarvam-105B)**: Answers strictly grounded in the paper context, keeping short conversational history.
    - **Low-Latency Spoken Responses (Bulbul streaming)**: Proxied chunked audio streaming for natural conversational tempo.
 
+3. **Multi-User Platform**
+   - **Accounts & Sessions**: Username + password sign-up, Argon2id hashing, JWT in an httpOnly cookie, rate-limited login.
+   - **Saved Chats**: Each paper with its summary and Q&A history is persisted per user (max 5); reopen or delete any chat.
+   - **Plans & Credits**: Free / Pro / Admin tiers with daily credit limits, Pro-only voice features, atomic charging and automatic refunds on failure.
+   - **Database**: SQLAlchemy 2 + Alembic migrations; SQLite locally, Postgres (Neon) in deployment.
+
+4. **Security**
+   - Layered prompt-injection defences, ORM-only SQL, owner-scoped data access, strict CSP and security headers, no-leak error handling. Threat model in [DECISIONS.md §12](DECISIONS.md).
+
 ---
 
 ## Architecture
@@ -25,11 +34,17 @@ A web application powered by the **Sarvam AI** stack that allows users to ingest
 ```
 ┌─────────────────────────────────┐           ┌─────────────────────────────────┐           ┌─────────────────────────┐
 │       Frontend (Browser)        │   HTTP    │       FastAPI Backend           │  HTTPS    │       Sarvam AI API     │
-│  - Push-to-Talk (16kHz PCM WAV) │ ────────► │  - Holds SARVAM_API_KEY (.env)  │ ────────► │  - Document AI (OCR)    │
-│  - Segmented OCR Progress       │           │  - In-Memory PDF Chunker        │           │  - Sarvam-105B (Chat)   │
-│  - Markdown & Audio Player      │ ◄──────── │  - Rate-limiting & Token Budget │ ◄──────── │  - Saaras:v4 (STT)      │
-│  - Pipeline Status Console      │           │  - Postgres/SQLite (SQLAlchemy) │           │  - Bulbul:v4-flash (TTS)│
-└─────────────────────────────────┘           └─────────────────────────────────┘           └─────────────────────────┘
+│  - Login / sign-up              │ ────────► │  - Auth (JWT cookie, Argon2id)  │ ────────► │  - Document AI (OCR)    │
+│  - Saved chats + credits meter  │           │  - Plans, credits, refunds      │           │  - Sarvam-105B (Chat)   │
+│  - Push-to-Talk (16kHz PCM WAV) │ ◄──────── │  - Prompt-injection guards      │ ◄──────── │  - Saaras:v4 (STT)      │
+│  - Segmented OCR Progress       │           │  - PDF chunker, token budgets   │           │  - Bulbul:v4-flash (TTS)│
+│  - Markdown & Audio Player      │           │  - Security headers, CSP        │           └─────────────────────────┘
+└─────────────────────────────────┘           └───────────────┬─────────────────┘
+                                                              │ SQLAlchemy (users, papers,
+                                                              ▼ messages, usage_events)
+                                              ┌─────────────────────────────────┐
+                                              │  Postgres (Neon) / SQLite (dev) │
+                                              └─────────────────────────────────┘
 ```
 
 > **Security Note:** The Sarvam API subscription key is stored only on the backend in `.env`. The frontend never accesses or exposes the secret.
@@ -54,6 +69,7 @@ backend/
   db.py  models.py        SQLAlchemy engine + ORM models
   migrations/             Alembic migrations
   create_admin.py         admin bootstrap CLI
+  security.py             prompt-injection guards, security headers, request IDs
   sarvam_client.py  pdf_chunker.py  text_utils.py
   tests/                  pytest suite
   smoke_test.py  test_integration.py
@@ -146,7 +162,8 @@ cd backend && python -m pytest
 | `/api/auth/login` | POST | Sign in; sets an httpOnly session cookie (rate-limited) |
 | `/api/auth/logout` | POST | Clear the session cookie |
 | `/api/auth/me` | GET | Current user and role |
-| `/api/health` | GET | Health check and configuration status (public) |
+| `/api/health` | GET | Liveness check (public, reveals nothing) |
+| `/api/status` | GET | Model names; API-key status for admins only |
 | `/api/upload` | POST | Upload PDF; splits into ≤10-page chunks and begins async OCR |
 | `/api/papers/{paper_id}` | GET | Polls OCR progress, chunk status, and text preview |
 | `/api/summarize` | POST | Generates structured Markdown summary via Sarvam-105B |
@@ -162,6 +179,10 @@ cd backend && python -m pytest
 | `/api/plans` | GET | Public tier catalogue |
 
 All routes except `/api/health`, `/api/plans` and `/api/auth/*` require a signed-in session.
+
+### Security
+
+See the threat model in [DECISIONS.md §12](DECISIONS.md): prompt-injection defences (input normalisation, fenced untrusted text, canary tripwire), ORM-only SQL, owner-scoped data, Argon2id + httpOnly JWT cookies, strict CSP and security headers, and no-leak error handling. Covered by `backend/tests/test_security.py`; manual browser checks in [SECURITY_TESTING.md](SECURITY_TESTING.md).
 
 ### Plans and credits
 

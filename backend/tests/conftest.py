@@ -31,6 +31,12 @@ def client():
         yield c
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _schema():
+    import migrate
+    migrate.upgrade_to_head()
+
+
 @pytest.fixture(autouse=True)
 def _clean_state():
     yield
