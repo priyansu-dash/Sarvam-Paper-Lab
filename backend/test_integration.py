@@ -16,17 +16,17 @@ from pypdf import PdfWriter
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Use a throwaway SQLite DB so this never touches the real (e.g. Neon) database.
-import os  # noqa: E402
-import tempfile  # noqa: E402
+import os
+import tempfile
 
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp(prefix='paperlab-it-')}/it.db"
 os.environ["DATABASE_URL_DIRECT"] = ""
 
-from main import app  # noqa: E402
-import auth  # noqa: E402
-import migrate  # noqa: E402
-from db import SessionLocal  # noqa: E402
-from models import Role, User  # noqa: E402
+import auth
+import migrate
+from db import SessionLocal
+from main import app
+from models import Role, User
 
 # This script exercises the Sarvam pipeline, not auth: act as an admin (no credit limit).
 migrate.upgrade_to_head()
@@ -35,8 +35,8 @@ with SessionLocal() as _db:
     _db.add(_admin)
     _db.commit()
 app.dependency_overrides[auth.current_user] = lambda: _admin
-import paper_store  # noqa: E402
-import pdf_chunker  # noqa: E402
+import paper_store
+import pdf_chunker
 
 
 def make_test_pdf(num_pages: int) -> bytes:

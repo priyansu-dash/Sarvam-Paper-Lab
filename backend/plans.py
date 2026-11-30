@@ -7,7 +7,7 @@ Credits refill daily at 00:00 UTC (lazily, on the next charge or usage read).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from models import Role
 
@@ -55,7 +55,7 @@ def plan_for(role: Role) -> Plan:
 
 
 def day_start(now: datetime | None = None) -> datetime:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 

@@ -57,18 +57,15 @@ import billing
 import migrate
 import paper_store
 import payments
-import plans
-import security
 import pdf_chunker
+import plans
 import sarvam_client as sarvam
+import security
 import text_utils
 from models import Role, User
 from plans import Feature
 
-logging.basicConfig(level=logging.INFO,
-                    format="%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s")
-for _h in logging.getLogger().handlers:
-    _h.addFilter(security.RequestIdFilter())
+security.configure_logging(os.getenv("LOG_FORMAT", "text").lower(), os.getenv("LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("app")
 
 # Interactive API docs expose the full API surface; off unless explicitly enabled.
@@ -259,7 +256,7 @@ async def upload(file: UploadFile = File(...), user: User = CurrentUser):
     try:
         chunks = pdf_chunker.split_pdf(data)
     except pdf_chunker.PdfChunkError as exc:
-        raise fail(400, "bad_pdf", str(exc))
+        raise fail(400, "bad_pdf", str(exc)) from None
 
     page_count = sum(c[2] for c in chunks)
     if plan.max_pages is not None and page_count > plan.max_pages:
@@ -272,7 +269,7 @@ async def upload(file: UploadFile = File(...), user: User = CurrentUser):
             paper_store.create, user.id, name, page_count, len(chunks), plan.max_chats)
     except paper_store.ChatLimitReached:
         raise fail(409, "chat_limit_reached",
-                   f"You already have {plan.max_chats} chats. Delete one to upload a new paper.")
+                   f"You already have {plan.max_chats} chats. Delete one to upload a new paper.") from None
     try:
         cost = await asyncio.to_thread(billing.charge, user, Feature.UPLOAD)
     except HTTPException:
@@ -363,7 +360,7 @@ async def _run_ocr(paper_id: str, filename: str, chunks: list[tuple[bytes, int, 
             await save(text=text, keyterms=text_utils.extract_keyterms(text), warnings=warnings,
                        chunks_done=len(chunks), state="ready", stage="Ready")
             log.info("Paper %s ready: %d chars", paper_id, len(text))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if isinstance(exc, sarvam.SarvamError):
                 error = {"code": exc.code, "message": exc.message}
                 log.error("Paper %s OCR failed: %s", paper_id, exc.message)
@@ -373,7 +370,7 @@ async def _run_ocr(paper_id: str, filename: str, chunks: list[tuple[bytes, int, 
             try:
                 await save(state="failed", stage="Failed", error=error, warnings=warnings)
                 await asyncio.to_thread(billing.refund, user_id, Feature.UPLOAD, cost)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("Paper %s: could not record OCR failure", paper_id)
         finally:
             _live.pop(paper_id, None)
@@ -581,7 +578,7 @@ async def tts_stream_play(token: str, user: User = CurrentUser):
     try:
         first = await gen.__anext__()
     except StopAsyncIteration:
-        raise fail(502, "empty_audio", "Sarvam returned no audio.")
+        raise fail(502, "empty_audio", "Sarvam returned no audio.") from None
 
     async def body():
         yield first

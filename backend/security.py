@@ -19,9 +19,11 @@ can't reach other users' data, and the API key never enters any prompt.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import secrets
+import time
 import unicodedata
 import uuid
 from contextvars import ContextVar
@@ -35,7 +37,7 @@ log = logging.getLogger("security")
 # Input normalisation
 # --------------------------------------------------------------------------
 # Zero-width and bidirectional-override characters (used to hide or reorder text).
-_INVISIBLE = re.compile("[​-‏‪-‮⁠-⁤⁦-⁩﻿]")
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 
 
 def clean_text(text: str, *, keep_newlines: bool = True) -> str:
@@ -111,6 +113,43 @@ class RequestIdFilter(logging.Filter):
         return True
 
 
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line (LOG_FORMAT=json) — easy to ship to any log store."""
+
+    EXTRA = ("method", "path", "status", "duration_ms")
+
+    def format(self, record: logging.LogRecord) -> str:
+        out = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "request_id": getattr(record, "request_id", "-"),
+            "msg": record.getMessage(),
+        }
+        out.update({k: getattr(record, k) for k in self.EXTRA if hasattr(record, k)})
+        if record.exc_info:
+            out["exc"] = self.formatException(record.exc_info)
+        return json.dumps(out, ensure_ascii=False)
+
+
+def configure_logging(fmt: str = "text", level: str = "INFO") -> None:
+    handler = logging.StreamHandler()
+    handler.addFilter(RequestIdFilter())
+    handler.setFormatter(JsonFormatter() if fmt == "json" else logging.Formatter(
+        "%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.handlers[:] = [handler]
+    root.setLevel(level)
+
+
+access_log = logging.getLogger("access")
+
+
+def _log_path(path: str) -> str:
+    # Never log bearer-like secrets from URLs (TTS stream tokens live in the path).
+    return "/api/tts/stream/{token}" if path.startswith("/api/tts/stream/") else path
+
+
 CSP = "; ".join([
     "default-src 'self'",
     "script-src 'self'",
@@ -142,8 +181,14 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         rid = uuid.uuid4().hex[:12]
         request.state.request_id = rid
         token = request_id.set(rid)
+        start = time.perf_counter()
         try:
             response = await call_next(request)
+            if request.url.path.startswith("/api/"):
+                access_log.info("%s %s %d", request.method, _log_path(request.url.path), response.status_code,
+                                extra={"method": request.method, "path": _log_path(request.url.path),
+                                       "status": response.status_code,
+                                       "duration_ms": round((time.perf_counter() - start) * 1000, 1)})
         finally:
             request_id.reset(token)
         response.headers["X-Request-ID"] = rid

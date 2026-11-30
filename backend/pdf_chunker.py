@@ -47,7 +47,7 @@ def _reader(pdf_bytes: bytes) -> PdfReader:
         if reader.is_encrypted:
             try:
                 reader.decrypt("")
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise PdfChunkError("The PDF is password-protected.") from exc
         return reader
     except PdfReadError as exc:

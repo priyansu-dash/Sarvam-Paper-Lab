@@ -109,7 +109,8 @@ def fail_interrupted() -> int:
         n = db.execute(
             update(Paper).where(Paper.state.in_(["queued", "processing"]))
             .values(state="failed", stage="Failed",
-                    error={"code": "interrupted", "message": "The server restarted during OCR. Delete this chat and upload again."})
+                    error={"code": "interrupted",
+                           "message": "The server restarted during OCR. Delete this chat and upload again."})
         ).rowcount
         db.commit()
         return n

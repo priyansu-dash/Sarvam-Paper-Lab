@@ -16,7 +16,7 @@ import re
 import threading
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from argon2 import PasswordHasher
@@ -91,7 +91,7 @@ def validate_password(pw: str) -> str:
 # Tokens / cookies
 # --------------------------------------------------------------------------
 def create_token(user_id: int) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {"sub": str(user_id), "iat": now, "exp": now + timedelta(hours=SESSION_HOURS)}
     return jwt.encode(payload, jwt_secret(), algorithm=JWT_ALG)
 
@@ -222,7 +222,7 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise _fail(409, "username_taken", "That username is already taken.")
+        raise _fail(409, "username_taken", "That username is already taken.") from None
     set_session_cookie(response, user.id)
     return {"user": user.public()}
 

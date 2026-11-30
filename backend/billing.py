@@ -9,7 +9,7 @@ refund is written to usage_events (refunds as negative cost).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
@@ -37,7 +37,7 @@ def _apply_daily_reset(db: Session, user_id: int) -> None:
     db.execute(
         update(User)
         .where(User.id == user_id, User.credits_reset_at < start)
-        .values(credits_used=0, credits_reset_at=datetime.now(timezone.utc))
+        .values(credits_used=0, credits_reset_at=datetime.now(UTC))
     )
 
 

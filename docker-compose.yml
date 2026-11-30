@@ -1,0 +1,35 @@
+# Local stack: app + Postgres. Secrets (SARVAM_API_KEY, JWT_SECRET) come from .env.
+#   docker compose up --build        -> http://localhost:8000
+#   docker compose exec app python create_admin.py --username admin
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: paperlab
+      POSTGRES_PASSWORD: paperlab   # local-only credentials; the port is not published
+      POSTGRES_DB: paperlab
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paperlab -d paperlab"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      # Override any Neon/SQLite settings from .env with the compose database.
+      DATABASE_URL: postgresql://paperlab:paperlab@db:5432/paperlab
+      DATABASE_URL_DIRECT: ""
+      COOKIE_SECURE: "false"   # plain http on localhost; keep true behind HTTPS
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

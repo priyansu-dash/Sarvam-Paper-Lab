@@ -7,7 +7,7 @@ created, changed or demoted here — only via create_admin.py.
 from __future__ import annotations
 
 import logging
-from datetime import timezone
+from datetime import UTC
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -34,7 +34,7 @@ def _user_out(u: User, chats: int) -> dict:
     plan = plans.plan_for(u.role)
     reset_at = u.credits_reset_at
     if reset_at.tzinfo is None:  # SQLite drops tzinfo
-        reset_at = reset_at.replace(tzinfo=timezone.utc)
+        reset_at = reset_at.replace(tzinfo=UTC)
     used = 0 if reset_at < plans.day_start() else u.credits_used  # lazy daily reset
     return {"id": u.id, "username": u.username, "role": u.role.value, "plan": plan.name,
             "credits_used": used, "credits_limit": plan.daily_credits, "chats": chats,

@@ -6,7 +6,7 @@ import base64
 import io
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pypdf import PdfWriter
@@ -14,7 +14,6 @@ from sqlalchemy import select, update
 
 import billing
 import main
-import paper_store
 import plans
 import sarvam_client as sarvam
 from db import SessionLocal
@@ -194,7 +193,7 @@ def test_failed_ocr_refunds_upload(client, monkeypatch):
 def test_daily_refill(client):
     uid = signup(client)
     pid = upload_ready(client)
-    set_user(uid, credits_used=15, credits_reset_at=datetime.now(timezone.utc) - timedelta(days=1))
+    set_user(uid, credits_used=15, credits_reset_at=datetime.now(UTC) - timedelta(days=1))
     assert client.post("/api/ask", json={"paper_id": pid, "question": "q"}).status_code == 200
     assert credits_used(uid) == 1
     assert client.get("/api/me/usage").json()["credits"]["remaining"] == 14
@@ -218,7 +217,7 @@ def test_free_page_cap(client):
 
 
 def test_chat_limit_and_delete(client):
-    uid = signup(client, role=Role.admin)
+    signup(client, role=Role.admin)
     for _ in range(plans.MAX_CHATS):
         upload_ready(client)
     r = upload(client)

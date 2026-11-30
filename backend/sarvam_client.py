@@ -16,10 +16,11 @@ import io
 import json
 import logging
 import os
-from pathlib import Path
 import re
-from typing import Any, AsyncIterator
 import zipfile
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
 
 import httpx
 from dotenv import load_dotenv
@@ -121,7 +122,7 @@ async def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
             resp = await client().request(method, url, headers=_headers(), **kwargs)
         except httpx.TransportError as exc:
             if attempt == MAX_RETRIES:
-                raise SarvamError(502, "network_error", f"Could not reach Sarvam: {exc.__class__.__name__}")
+                raise SarvamError(502, "network_error", f"Could not reach Sarvam: {exc.__class__.__name__}") from exc
             log.warning("Network error calling %s (attempt %d): %s", url, attempt + 1, exc)
         else:
             if resp.status_code < 400:

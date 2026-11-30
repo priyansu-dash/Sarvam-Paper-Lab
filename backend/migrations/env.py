@@ -9,8 +9,8 @@ from alembic import context
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import models  # noqa: E402,F401  (registers tables on Base.metadata)
-from db import Base, make_engine, migration_url  # noqa: E402
+import models  # noqa: F401  (registers tables on Base.metadata)
+from db import Base, make_engine, migration_url
 
 target_metadata = Base.metadata
 

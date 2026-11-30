@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import sarvam_client as sarvam  # noqa: E402
+import sarvam_client as sarvam
 
 
 async def main(run_all: bool) -> int:

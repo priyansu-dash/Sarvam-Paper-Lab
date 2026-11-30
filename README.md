@@ -1,5 +1,7 @@
 # Sarvam Paper Lab — Research Paper Assistant
 
+[![CI](https://github.com/priyansu-dash/Sarvam-Paper-Lab/actions/workflows/ci.yml/badge.svg)](https://github.com/priyansu-dash/Sarvam-Paper-Lab/actions/workflows/ci.yml)
+
 A web application powered by the **Sarvam AI** stack that allows users to ingest academic research papers, produce structured reasoning-driven summaries read aloud with Text-to-Speech, and interact via a conversational voice-enabled Q&A loop.
 
 ---
@@ -36,12 +38,14 @@ A web application powered by the **Sarvam AI** stack that allows users to ingest
 │       Frontend (Browser)        │   HTTP    │       FastAPI Backend           │  HTTPS    │       Sarvam AI API     │
 │  - Login / sign-up              │ ────────► │  - Auth (JWT cookie, Argon2id)  │ ────────► │  - Document AI (OCR)    │
 │  - Saved chats + credits meter  │           │  - Plans, credits, refunds      │           │  - Sarvam-105B (Chat)   │
+│  - Pricing / mock checkout      │           │  - Mock payments, signed webhook│
+│  - Admin dashboard              │           │  - Admin API (role-gated)       │
 │  - Push-to-Talk (16kHz PCM WAV) │ ◄──────── │  - Prompt-injection guards      │ ◄──────── │  - Saaras:v4 (STT)      │
 │  - Segmented OCR Progress       │           │  - PDF chunker, token budgets   │           │  - Bulbul:v4-flash (TTS)│
 │  - Markdown & Audio Player      │           │  - Security headers, CSP        │           └─────────────────────────┘
 └─────────────────────────────────┘           └───────────────┬─────────────────┘
-                                                              │ SQLAlchemy (users, papers,
-                                                              ▼ messages, usage_events)
+                                                              │ SQLAlchemy (users, papers, messages,
+                                                              ▼ usage_events, payments) + Alembic
                                               ┌─────────────────────────────────┐
                                               │  Postgres (Neon) / SQLite (dev) │
                                               └─────────────────────────────────┘
@@ -149,11 +153,22 @@ http://127.0.0.1:8000
 ```
 You'll be redirected to `/login.html` to sign in or create an account.
 
-### Tests
+### With Docker (app + Postgres)
+```bash
+docker compose up --build            # http://localhost:8000
+docker compose exec app python create_admin.py --username admin
+docker compose down                  # add -v to also delete the database volume
+```
+Secrets (`SARVAM_API_KEY`, `JWT_SECRET`) are read from `.env`; Compose points `DATABASE_URL` at its own Postgres. Migrations run automatically on startup. The image runs as a non-root user and logs one JSON object per line (`LOG_FORMAT=json`), each tagged with the request ID that is also returned in the `X-Request-ID` header.
+
+### Tests and lint
 ```bash
 pip install -r backend/requirements-dev.txt
-cd backend && python -m pytest
+cd backend
+ruff check .
+python -m pytest
 ```
+CI (`.github/workflows/ci.yml`) runs on every push and PR: ruff + pytest; all migrations up/down/up on a real Postgres plus `alembic check` (models and migrations in sync); and a Docker build with a container health check.
 
 ---
 

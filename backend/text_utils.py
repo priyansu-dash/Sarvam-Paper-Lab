@@ -111,15 +111,7 @@ def split_for_tts(text: str, max_chars: int = 2400) -> list[str]:
 # --------------------------------------------------------------------------
 # Keyterms for STT biasing (saaras:v4 supports up to 50 terms)
 # --------------------------------------------------------------------------
-_STOP = set("""
-a an the and or but if then else of to in on at by for with from as is are was were be been being
-this that these those it its we our us you your they their them he she his her i me my not no nor
-can could may might will would shall should do does did done have has had having than too very
-into over under about above below between through during before after again further once here
-there when where why how all any both each few more most other some such only own same so just
-also however therefore thus using use used based paper section figure table results result method
-methods approach model models data et al fig eq equation proposed show shows shown new one two
-""".split())
+_STOP = set(["a", "an", "the", "and", "or", "but", "if", "then", "else", "of", "to", "in", "on", "at", "by", "for", "with", "from", "as", "is", "are", "was", "were", "be", "been", "being", "this", "that", "these", "those", "it", "its", "we", "our", "us", "you", "your", "they", "their", "them", "he", "she", "his", "her", "i", "me", "my", "not", "no", "nor", "can", "could", "may", "might", "will", "would", "shall", "should", "do", "does", "did", "done", "have", "has", "had", "having", "than", "too", "very", "into", "over", "under", "about", "above", "below", "between", "through", "during", "before", "after", "again", "further", "once", "here", "there", "when", "where", "why", "how", "all", "any", "both", "each", "few", "more", "most", "other", "some", "such", "only", "own", "same", "so", "just", "also", "however", "therefore", "thus", "using", "use", "used", "based", "paper", "section", "figure", "table", "results", "result", "method", "methods", "approach", "model", "models", "data", "et", "al", "fig", "eq", "equation", "proposed", "show", "shows", "shown", "new", "one", "two"])
 
 
 def extract_keyterms(text: str, limit: int = 50) -> list[str]:
@@ -172,7 +164,7 @@ def select_relevant(text: str, query: str, budget_chars: int, chunk_chars: int =
     # Always keep the opening chunk (abstract/intro) for orientation.
     chosen = {0}
     used = len(chunks[0])
-    for score, idx in sorted(scored, reverse=True):
+    for _score, idx in sorted(scored, reverse=True):
         if idx in chosen:
             continue
         if used + len(chunks[idx]) > budget_chars:
