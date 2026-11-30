@@ -7,6 +7,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     LOG_FORMAT=json
 
+# Trust X-Forwarded-For / X-Forwarded-Proto from the hosting platform's proxy, so rate
+# limits see each client's real IP and the app knows the request was HTTPS (needed for
+# HSTS). Read by uvicorn's --proxy-headers. Safe because only the platform's proxy can
+# reach the container; if it is ever exposed directly, set this to the proxy's IP.
+ENV FORWARDED_ALLOW_IPS="*"
+
 WORKDIR /app
 
 COPY backend/requirements.txt backend/requirements.txt

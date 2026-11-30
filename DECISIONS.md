@@ -149,3 +149,12 @@ This document records key design decisions and trade-offs made while building th
 - Swapping in a real provider means: create their session in `create_checkout`, set `WEBHOOK_SECRET`, map their event types in `EVENT_TYPES`, and set `MOCK_PAYMENTS=false`.
 - Admin pages manage Free/Pro only. Admin accounts can't be created, changed or demoted through the API (only `create_admin.py`), so a stolen admin session can't mint more admins.
 
+## 14. Hosting: Render (Docker) + Neon, Behind a Trusted Proxy
+
+**Decision:** Deploy the Docker image to Render's free tier with Neon Postgres, and trust the platform proxy's `X-Forwarded-*` headers (`FORWARDED_ALLOW_IPS="*"` in the image).
+
+- One image for API + frontend keeps the same-origin setup (no CORS, cookies stay `SameSite=Strict`).
+- All state is in Postgres, so the container's disk can be ephemeral.
+- Without trusting the proxy, every client shares the proxy's IP (one global login rate limit) and requests look like `http` (no HSTS). Trusting all addresses is safe only because the container is reachable solely through the platform proxy; otherwise restrict it to the proxy's IP.
+- Accepted trade-offs: single instance (in-memory rate limits, OCR queue, TTS tokens), cold starts after idle. Steps in `DEPLOYMENT.md`.
+

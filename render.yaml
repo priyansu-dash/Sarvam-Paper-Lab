@@ -1,0 +1,22 @@
+# Render Blueprint: New -> Blueprint -> pick this repo. See DEPLOYMENT.md.
+services:
+  - type: web
+    name: sarvam-paper-lab
+    runtime: docker
+    plan: free
+    region: singapore          # keep in the same region as the Neon database
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SARVAM_API_KEY
+        sync: false            # prompted on first deploy; never committed
+      - key: DATABASE_URL
+        sync: false            # Neon *pooled* connection string
+      - key: DATABASE_URL_DIRECT
+        sync: false            # Neon *direct* connection string (migrations)
+      - key: JWT_SECRET
+        generateValue: true
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: MOCK_PAYMENTS
+        value: "true"

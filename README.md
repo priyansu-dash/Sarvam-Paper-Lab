@@ -63,7 +63,9 @@ All commands and file references are run from the project root directory:
 .env                      <- created from .env.example (gitignored)
 .env.example
 .gitignore
-README.md  DECISIONS.md  SECURITY_TESTING.md
+README.md  DECISIONS.md  SECURITY_TESTING.md  DEPLOYMENT.md
+Dockerfile  docker-compose.yml  render.yaml
+.github/workflows/ci.yml
 backend/
   main.py                 routes, OCR pipeline, prompts
   auth.py                 accounts, password hashing, JWT cookie sessions, rate limits
@@ -160,6 +162,10 @@ docker compose exec app python create_admin.py --username admin
 docker compose down                  # add -v to also delete the database volume
 ```
 Secrets (`SARVAM_API_KEY`, `JWT_SECRET`) are read from `.env`; Compose points `DATABASE_URL` at its own Postgres. Migrations run automatically on startup. The image runs as a non-root user and logs one JSON object per line (`LOG_FORMAT=json`), each tagged with the request ID that is also returned in the `X-Request-ID` header.
+
+### Deploying
+
+See **[DEPLOYMENT.md](DEPLOYMENT.md)**: Render (Docker, HTTPS) + Neon (Postgres), step by step, including the environment variables, creating the admin account, running behind a proxy and free-tier caveats. `render.yaml` lets Render set the service up from the repo.
 
 ### Tests and lint
 ```bash
