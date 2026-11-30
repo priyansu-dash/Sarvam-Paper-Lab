@@ -1,8 +1,13 @@
 # Sarvam Paper Lab — Research Paper Assistant
 
 [![CI](https://github.com/priyansu-dash/Sarvam-Paper-Lab/actions/workflows/ci.yml/badge.svg)](https://github.com/priyansu-dash/Sarvam-Paper-Lab/actions/workflows/ci.yml)
+[![Live demo](https://img.shields.io/badge/live%20demo-sarvam--paper--lab.onrender.com-46e3b7?logo=render&logoColor=white)](https://sarvam-paper-lab.onrender.com)
 
 A web application powered by the **Sarvam AI** stack that allows users to ingest academic research papers, produce structured reasoning-driven summaries read aloud with Text-to-Speech, and interact via a conversational voice-enabled Q&A loop.
+
+**Live demo: [sarvam-paper-lab.onrender.com](https://sarvam-paper-lab.onrender.com)** (create a free account to try it; payments are a clearly labelled mock, no card needed).
+
+> Hosted on Render's free tier: if the app has been idle, the first load can take 30–60 seconds while it wakes up.
 
 ---
 
