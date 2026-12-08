@@ -3,16 +3,46 @@
 from __future__ import annotations
 
 import enum
+import struct
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, LargeBinary, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 from db import Base
 
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+EMBED_DIM = 384  # BAAI/bge-small-en-v1.5
+
+
+class EmbeddingType(TypeDecorator):
+    """A float vector: pgvector `vector(384)` on Postgres, packed float32 bytes elsewhere."""
+
+    impl = LargeBinary
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            from pgvector.sqlalchemy import Vector
+            return dialect.type_descriptor(Vector(EMBED_DIM))
+        return dialect.type_descriptor(LargeBinary())
+
+    def process_bind_param(self, value, dialect):
+        if value is None or dialect.name == "postgresql":
+            return None if value is None else list(value)
+        return struct.pack(f"<{len(value)}f", *value)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if dialect.name == "postgresql":
+            return [float(x) for x in value]
+        return list(struct.unpack(f"<{len(value) // 4}f", value))
 
 
 class Role(str, enum.Enum):
@@ -56,6 +86,7 @@ class Paper(Base):
     warnings: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     keyterms: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     error: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    indexed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
@@ -106,3 +137,16 @@ class Payment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class PaperChunk(Base):
+    """One retrievable passage of a paper, with its embedding (RAG index)."""
+
+    __tablename__ = "paper_chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), index=True, nullable=False)
+    ord: Mapped[int] = mapped_column(Integer, nullable=False)
+    heading: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list] = mapped_column(EmbeddingType, nullable=False)

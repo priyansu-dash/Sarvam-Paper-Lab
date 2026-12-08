@@ -10,3 +10,6 @@ alembic>=1.13
 psycopg[binary]>=3.1
 argon2-cffi>=23.1
 pyjwt>=2.8
+pgvector>=0.3
+numpy>=1.26
+fastembed>=0.4
