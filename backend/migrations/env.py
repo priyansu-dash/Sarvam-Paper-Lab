@@ -9,6 +9,8 @@ from alembic import context
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pgvector.sqlalchemy  # noqa: F401  (teaches reflection the "vector" type for alembic check)
+
 import models  # noqa: F401  (registers tables on Base.metadata)
 from db import Base, make_engine, migration_url
 
