@@ -45,3 +45,31 @@ def _clean_state():
     with engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):
             conn.execute(table.delete())
+
+
+class FakeEmbedder:
+    """Deterministic hashed bag-of-words vectors: no model download in tests."""
+
+    def _vec(self, text: str) -> list[float]:
+        import hashlib
+        import math
+        import re
+        v = [0.0] * 384
+        for w in re.findall(r"[a-z0-9]+", text.lower()):
+            v[int(hashlib.sha256(w.encode()).hexdigest(), 16) % 384] += 1.0
+        n = math.sqrt(sum(x * x for x in v)) or 1.0
+        return [x / n for x in v]
+
+    def embed_docs(self, texts):
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, text):
+        return self._vec(text)
+
+
+@pytest.fixture(autouse=True)
+def _fake_embedder():
+    import rag
+    rag.set_embedder(FakeEmbedder())
+    yield
+    rag.set_embedder(None)
