@@ -22,7 +22,8 @@ A web application powered by the **Sarvam AI** stack that allows users to ingest
 2. **Voice-Enabled Q&A Bot for Concept Testing**
    - **Push-to-Talk Speech Capture (MediaRecorder)**: Browser captures microphone input, resamples to 16 kHz mono 16-bit PCM WAV in real time, with a 30-second ring indicator.
    - **Speech-to-Text (Saaras:v4)**: Accurate technical transcription enhanced with paper-derived keyterm biasing (`keyterms`).
-   - **Grounded Conversational Reasoning (Sarvam-105B)**: Answers strictly grounded in the paper context, keeping short conversational history.
+   - **Retrieval-Augmented Generation (RAG)**: Each paper is split into heading-aware chunks (~1,200 chars, 200 overlap), embedded with `BAAI/bge-small-en-v1.5` (fastembed / ONNX, runs on CPU) and stored in Postgres with `pgvector`. Each question runs hybrid retrieval (dense cosine similarity + lexical overlap, merged with Reciprocal Rank Fusion), and the top passages go to the model as numbered excerpts.
+   - **Cited, Grounded Answers (Sarvam-105B)**: Answers are grounded in the retrieved excerpts and cite them; a collapsible *Sources* row under each answer shows the passages used. Related background the paper doesn't cover (e.g. a standard equation from the field) is answered from general knowledge and clearly labelled as going beyond the paper. Short conversational history is kept for follow-ups.
    - **Low-Latency Spoken Responses (Bulbul streaming)**: Proxied chunked audio streaming for natural conversational tempo.
 
 3. **Multi-User Platform**
@@ -49,8 +50,9 @@ A web application powered by the **Sarvam AI** stack that allows users to ingest
 │  - Segmented OCR Progress       │           │  - PDF chunker, token budgets   │           │  - Bulbul:v4-flash (TTS)│
 │  - Markdown & Audio Player      │           │  - Security headers, CSP        │           └─────────────────────────┘
 └─────────────────────────────────┘           └───────────────┬─────────────────┘
-                                                              │ SQLAlchemy (users, papers, messages,
-                                                              ▼ usage_events, payments) + Alembic
+                                                              │ SQLAlchemy (users, papers, paper_chunks
+                                                              │ [pgvector], messages, usage_events,
+                                                              ▼ payments) + Alembic
                                               ┌─────────────────────────────────┐
                                               │  Postgres (Neon) / SQLite (dev) │
                                               └─────────────────────────────────┘
@@ -200,7 +202,7 @@ CI (`.github/workflows/ci.yml`) runs on every push and PR: ruff + pytest; all mi
 | `/api/tts/stream` | POST | Generates a short-lived token for low-latency streaming TTS |
 | `/api/tts/stream/{token}` | GET | Audio streaming endpoint for Q&A spoken replies |
 | `/api/transcribe` | POST | Transcribes audio via `saaras:v4` with paper keyterm biasing |
-| `/api/ask` | POST | Grounded Q&A against the paper via Sarvam-105B |
+| `/api/ask` | POST | RAG Q&A: hybrid retrieval over the paper's chunks, cited answer via Sarvam-105B (returns `answer`, `sources`) |
 | `/api/papers/{paper_id}/reset` | POST | Resets conversational memory for a paper |
 | `/api/chats` | GET | Your chats (max 5) |
 | `/api/chats/{paper_id}` | GET / DELETE | Reopen a chat with its summary and history, or delete it |

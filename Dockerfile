@@ -18,6 +18,12 @@ WORKDIR /app
 COPY backend/requirements.txt backend/requirements.txt
 RUN pip install -r backend/requirements.txt
 
+# Bake the RAG embedding model (bge-small, ~130 MB ONNX) into the image so the app never
+# downloads it at runtime.
+ENV FASTEMBED_CACHE_PATH=/app/models
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/app/models')" \
+ && chmod -R a+rX /app/models
+
 COPY backend/ backend/
 COPY frontend/ frontend/
 

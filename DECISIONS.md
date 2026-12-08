@@ -158,3 +158,14 @@ This document records key design decisions and trade-offs made while building th
 - Without trusting the proxy, every client shares the proxy's IP (one global login rate limit) and requests look like `http` (no HSTS). Trusting all addresses is safe only because the container is reachable solely through the platform proxy; otherwise restrict it to the proxy's IP.
 - Accepted trade-offs: single instance (in-memory rate limits, OCR queue, TTS tokens), cold starts after idle. Steps in `DEPLOYMENT.md`.
 
+
+## 15. Retrieval-Augmented Q&A: Local Embeddings, pgvector, Hybrid Fusion
+
+**Decision:** Answer questions with RAG: chunk each paper, embed chunks locally with `BAAI/bge-small-en-v1.5` via fastembed, store them in a `paper_chunks` table (`vector(384)` with pgvector on Postgres, packed float32 on SQLite), and retrieve with a hybrid of dense and lexical ranking merged by Reciprocal Rank Fusion (k = 60).
+
+- **Why local fastembed:** ONNX Runtime instead of PyTorch keeps the image small enough for the free tier (~300 MB peak RAM with one thread and batches of 4), needs no extra API key, and keeps the app on the Sarvam stack. The model is baked into the Docker image so it never downloads at runtime. Rejected: a hosted embeddings API (extra secret, cost and dependency) and sentence-transformers + Chroma/FAISS (>1 GB image, likely out-of-memory, a second datastore).
+- **Why hybrid:** dense vectors catch paraphrases; lexical overlap catches exact symbols, acronyms and variable names that small embedding models blur. RRF merges the two rankings without tuning score scales.
+- **Always on:** every question goes through retrieval (top 6 chunks plus the opening chunk for orientation), so answers can cite numbered sources. Chunks are ~1,200 chars with 200 chars of overlap, split on Markdown headings so citations can name the section. OCR text has no reliable page markers, so citations show sections, not pages.
+- **Background knowledge:** the model may answer related concepts the paper doesn't cover (e.g. the Navier–Stokes equations for a fluid-dynamics paper) from general knowledge, but must say so and never attribute it to the paper. Off-topic questions are steered back to the paper.
+- **Failure handling:** indexing runs after OCR. If it fails, the paper is still usable: a warning is shown and Q&A falls back to the earlier keyword excerpt selector. Papers uploaded before this change are indexed lazily on their first question.
+- **Scope:** retrieval is always filtered by the `paper_id` of a paper the user owns; chunks are deleted with the paper (FK cascade). No ANN index: a paper has at most a few hundred chunks, so an exact scan filtered by paper is fast.

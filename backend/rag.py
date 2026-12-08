@@ -148,10 +148,11 @@ class FastEmbedder:
 
     def __init__(self) -> None:
         from fastembed import TextEmbedding
-        self._model = TextEmbedding(MODEL_NAME, cache_dir=os.getenv("FASTEMBED_CACHE_PATH") or None)
+        # One thread + small batches keep peak RAM ~300 MB, inside a 512 MB free-tier instance.
+        self._model = TextEmbedding(MODEL_NAME, cache_dir=os.getenv("FASTEMBED_CACHE_PATH") or None, threads=1)
 
     def embed_docs(self, texts: list[str]) -> list[list[float]]:
-        return [v.tolist() for v in self._model.embed(texts, batch_size=16)]
+        return [v.tolist() for v in self._model.embed(texts, batch_size=4)]
 
     def embed_query(self, text: str) -> list[float]:
         return next(iter(self._model.query_embed(text))).tolist()
