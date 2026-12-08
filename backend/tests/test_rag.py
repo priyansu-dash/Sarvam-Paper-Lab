@@ -100,3 +100,101 @@ def test_index_paper_replaces_and_marks_indexed():
     assert rag.index_paper(pid, long_md()) == n
     assert chunk_count(pid) == n
     assert paper_store.get(pid, uid).indexed
+
+
+# ----------------------------------------------------------------- API wiring
+import main  # noqa: E402
+import sarvam_client as sarvam  # noqa: E402
+from models import Paper  # noqa: E402
+from tests.test_chats_and_credits import fake_sarvam, signup, upload_ready  # noqa: E402, F401
+
+
+def _get_paper(pid: str) -> Paper:
+    with SessionLocal() as db:
+        return db.get(Paper, pid)
+
+
+def test_upload_indexes_paper(client):
+    signup(client)
+    pid = upload_ready(client)
+    assert _get_paper(pid).indexed
+    assert chunk_count(pid) > 0
+
+
+def test_ask_returns_sources_and_numbered_prompt(client, monkeypatch):
+    seen = {}
+
+    async def chat(messages, **kw):
+        seen["prompt"] = "\n".join(m["content"] for m in messages)
+        return {"content": "It uses attention.", "finish_reason": "stop"}
+
+    monkeypatch.setattr(sarvam, "chat", chat)
+    signup(client)
+    pid = upload_ready(client)
+    r = client.post("/api/ask", json={"paper_id": pid, "question": "what is attention"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "[1]" in seen["prompt"]
+    assert body["sources"]
+    for s in body["sources"]:
+        assert set(s) == {"n", "heading", "snippet"}
+        assert len(s["snippet"]) <= 300
+
+
+def test_ask_strips_source_marker(client, monkeypatch):
+    async def chat(messages, **kw):
+        return {"content": "It uses attention. (sources 1, 2)", "finish_reason": "stop"}
+
+    monkeypatch.setattr(sarvam, "chat", chat)
+    signup(client)
+    pid = upload_ready(client)
+    r = client.post("/api/ask", json={"paper_id": pid, "question": "what is attention"})
+    assert r.json()["answer"] == "It uses attention."
+
+
+def test_index_failure_falls_back(client, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(rag, "index_paper", boom)
+    signup(client)
+    pid = upload_ready(client)
+    p = _get_paper(pid)
+    assert p.state == "ready" and not p.indexed
+    assert any("index" in w.lower() for w in p.warnings)
+    r = client.post("/api/ask", json={"paper_id": pid, "question": "what is attention"})
+    assert r.status_code == 200
+    assert r.json()["sources"] == [] and r.json()["answer"]
+
+
+def test_lazy_index_old_paper(client):
+    signup(client)
+    pid = upload_ready(client)
+    paper_store.update_fields(pid, indexed=False)
+    with SessionLocal() as db:
+        db.query(PaperChunk).filter(PaperChunk.paper_id == pid).delete()
+        db.commit()
+    r = client.post("/api/ask", json={"paper_id": pid, "question": "what is attention"})
+    assert r.status_code == 200 and r.json()["sources"]
+    assert _get_paper(pid).indexed
+
+
+def test_prompt_allows_related_background_knowledge():
+    p = main.QA_SYSTEM.lower()
+    assert "general knowledge" in p
+    assert "goes beyond the paper" in p
+    assert "never present general knowledge as a claim made by the paper" in p
+    assert "answer strictly from" not in p
+
+
+def test_general_knowledge_answer_without_marker_is_kept(client, monkeypatch):
+    reply = "The paper doesn't derive this, but in general the Navier-Stokes equations describe momentum."
+
+    async def chat(messages, **kw):
+        return {"content": reply, "finish_reason": "stop"}
+
+    monkeypatch.setattr(sarvam, "chat", chat)
+    signup(client)
+    pid = upload_ready(client)
+    r = client.post("/api/ask", json={"paper_id": pid, "question": "what is the navier stokes equation"})
+    assert r.json()["answer"] == reply

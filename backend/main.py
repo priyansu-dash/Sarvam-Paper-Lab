@@ -31,6 +31,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import secrets
 import sys
 import time
@@ -59,6 +60,7 @@ import paper_store
 import payments
 import pdf_chunker
 import plans
+import rag
 import sarvam_client as sarvam
 import security
 import text_utils
@@ -357,6 +359,10 @@ async def _run_ocr(paper_id: str, filename: str, chunks: list[tuple[bytes, int, 
             if not text.strip():
                 raise sarvam.SarvamError(502, "ocr_empty", "OCR finished but returned no text.")
 
+            live["stage"] = "Indexing for search"
+            indexed = await _index(paper_id, text)
+            if not indexed:
+                warnings.append(INDEX_WARNING)
             await save(text=text, keyterms=text_utils.extract_keyterms(text), warnings=warnings,
                        chunks_done=len(chunks), state="ready", stage="Ready")
             log.info("Paper %s ready: %d chars", paper_id, len(text))
@@ -645,13 +651,50 @@ def _wav_duration(data: bytes) -> float | None:
 # --------------------------------------------------------------------------
 QA_SYSTEM = (
     "You are a voice tutor helping a student test their understanding of ONE research paper. "
-    "The paper is inside <paper> tags and the student's question inside <question> tags. "
-    "Answer strictly from the paper. If the paper does not cover the question, say "
-    "plainly that the paper doesn't address it, and optionally mention what it does cover that is related. "
+    "The paper is inside <paper> tags, given as numbered excerpts like [1], [2] retrieved for this "
+    "question, and the student's question is inside <question> tags. "
+    "Ground your answer in the excerpts whenever they cover the question. "
+    "If the question is about background or a related concept the paper does not cover directly "
+    "(for example a standard equation, method or theory from the same field), answer it from your own "
+    "general knowledge, say clearly that this part goes beyond the paper (e.g. \"The paper doesn't derive "
+    "this, but in general...\"), and connect it back to what the paper does where you can. "
+    "Never present general knowledge as a claim made by the paper. "
+    "If the question has nothing to do with the paper's subject, politely steer back to the paper. "
     "Your answer will be read aloud, so: reply in 2 to 5 short, natural spoken sentences; no Markdown, "
     "no bullet points, no tables, no LaTeX; spell out symbols in words. "
-    "If the student states their own understanding, tell them whether it is correct and gently fix mistakes."
+    "If the student states their own understanding, tell them whether it is correct and gently fix mistakes. "
+    "If you used any excerpts, end with their numbers in the form (sources 1, 3); "
+    "if you answered only from general knowledge, add no sources."
 )
+
+INDEX_WARNING = "Search index could not be built; Q&A uses keyword matching."
+SNIPPET_CHARS = 300
+_SOURCE_MARKER = re.compile(r"\s*\(\s*sources?\b[^()]*\)\s*\.?\s*$", re.IGNORECASE)
+
+
+async def _index(paper_id: str, text: str) -> bool:
+    """Build the paper's RAG index; on failure log and return False (Q&A falls back to keywords)."""
+    try:
+        await asyncio.to_thread(rag.index_paper, paper_id, text)
+        return True
+    except Exception:
+        log.exception("Indexing failed for paper %s", paper_id)
+        return False
+
+
+def _excerpts(chunks: list[rag.Chunk]) -> str:
+    return "\n\n".join(f"[{n}] (Section: {c.heading or 'Excerpt'})\n{c.text}"
+                       for n, c in enumerate(chunks, start=1))
+
+
+def _sources(chunks: list[rag.Chunk]) -> list[dict[str, Any]]:
+    out = []
+    for n, c in enumerate(chunks, start=1):
+        snip = " ".join(c.text.split())
+        if len(snip) > SNIPPET_CHARS:
+            snip = snip[:SNIPPET_CHARS - 1].rstrip() + "…"
+        out.append({"n": n, "heading": c.heading or "Excerpt", "snippet": snip})
+    return out
 
 
 class AskIn(BaseModel):
@@ -671,8 +714,13 @@ async def ask(body: AskIn, user: User = CurrentUser):
     if body.reset_history:
         await asyncio.to_thread(paper_store.clear_history, paper.id)
 
-    context = text_utils.select_relevant(paper.text, question, QA_CHAR_BUDGET)
-    partial = len(context) < len(paper.text)
+    indexed = paper.indexed or await _index(paper.id, paper.text)  # lazy index for older papers
+    chunks = await asyncio.to_thread(rag.retrieve, paper.id, question) if indexed else []
+    if chunks:
+        context, partial = _excerpts(chunks), True
+    else:  # index unavailable: keyword fallback over the raw text
+        context = text_utils.select_relevant(paper.text, question, QA_CHAR_BUDGET)
+        partial = len(context) < len(paper.text)
     canary = security.new_canary()
 
     messages = [
@@ -689,9 +737,10 @@ async def ask(body: AskIn, user: User = CurrentUser):
     async with spend(user, Feature.ASK):
         res = await sarvam.chat(messages, max_tokens=2500, reasoning_effort="low", temperature=0.3)
         answer = _guard(_ensure_content(res, "answer"), canary)
+    answer = _SOURCE_MARKER.sub("", answer).strip() or answer
 
     await asyncio.to_thread(paper_store.add_turn, paper.id, question, answer)
-    return {"answer": answer, "used_excerpts": partial}
+    return {"answer": answer, "used_excerpts": partial, "sources": _sources(chunks)}
 
 
 @app.post("/api/papers/{paper_id}/reset")
