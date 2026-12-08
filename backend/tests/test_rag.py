@@ -198,3 +198,36 @@ def test_general_knowledge_answer_without_marker_is_kept(client, monkeypatch):
     pid = upload_ready(client)
     r = client.post("/api/ask", json={"paper_id": pid, "question": "what is the navier stokes equation"})
     assert r.json()["answer"] == reply
+
+
+def test_ask_retries_without_reasoning_when_tokens_run_out(client, monkeypatch):
+    calls = []
+
+    async def chat(messages, **kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            return {"content": "", "finish_reason": "length"}
+        return {"content": "Add more experiments.", "finish_reason": "stop"}
+
+    monkeypatch.setattr(sarvam, "chat", chat)
+    signup(client)
+    pid = upload_ready(client)
+    r = client.post("/api/ask", json={"paper_id": pid, "question": "how can this paper be improved"})
+    assert r.status_code == 200, r.text
+    assert r.json()["answer"] == "Add more experiments."
+    assert calls[0]["max_tokens"] == 6000 and calls[0]["reasoning_effort"] == "low"
+    assert len(calls) == 2 and calls[1]["reasoning_effort"] is None
+
+
+def test_ask_does_not_retry_on_normal_answer(client, monkeypatch):
+    calls = []
+
+    async def chat(messages, **kw):
+        calls.append(kw)
+        return {"content": "Fine.", "finish_reason": "stop"}
+
+    monkeypatch.setattr(sarvam, "chat", chat)
+    signup(client)
+    pid = upload_ready(client)
+    client.post("/api/ask", json={"paper_id": pid, "question": "what is attention"})
+    assert len(calls) == 1

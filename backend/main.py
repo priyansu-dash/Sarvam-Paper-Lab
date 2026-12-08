@@ -667,6 +667,8 @@ QA_SYSTEM = (
     "if you answered only from general knowledge, add no sources."
 )
 
+QA_MAX_TOKENS = 6000        # shared by hidden reasoning tokens and the short spoken answer
+QA_RETRY_MAX_TOKENS = 1500  # no-reasoning retry: the answer alone
 INDEX_WARNING = "Search index could not be built; Q&A uses keyword matching."
 SNIPPET_CHARS = 300
 _SOURCE_MARKER = re.compile(r"\s*\(\s*sources?\b[^()]*\)\s*\.?\s*$", re.IGNORECASE)
@@ -735,7 +737,14 @@ async def ask(body: AskIn, user: User = CurrentUser):
     messages.append({"role": "user", "content": security.fence("question", question)})
 
     async with spend(user, Feature.ASK):
-        res = await sarvam.chat(messages, max_tokens=2500, reasoning_effort="low", temperature=0.3)
+        res = await sarvam.chat(messages, max_tokens=QA_MAX_TOKENS, reasoning_effort="low", temperature=0.3)
+        if not res.get("content"):
+            # Open-ended questions can spend the whole budget on reasoning tokens and leave no
+            # answer: retry once without reasoning so the student gets a reply, not an error.
+            log.warning("Empty Q&A completion (finish_reason=%s); retrying without reasoning",
+                        res.get("finish_reason"))
+            res = await sarvam.chat(messages, max_tokens=QA_RETRY_MAX_TOKENS, reasoning_effort=None,
+                                    temperature=0.3)
         answer = _guard(_ensure_content(res, "answer"), canary)
     answer = _SOURCE_MARKER.sub("", answer).strip() or answer
 
