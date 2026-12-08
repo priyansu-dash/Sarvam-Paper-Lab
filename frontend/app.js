@@ -524,6 +524,20 @@
     askQuestion(q);
   });
 
+  // Retrieved passages the answer was grounded in (RAG citations). textContent only: no HTML injection.
+  function renderSources(msgEl, sources) {
+    if (!sources || !sources.length) return;
+    const details = Object.assign(document.createElement("details"), { className: "sources" });
+    details.appendChild(Object.assign(document.createElement("summary"), { textContent: `Sources (${sources.length})` }));
+    for (const s of sources) {
+      const item = Object.assign(document.createElement("div"), { className: "source" });
+      item.appendChild(Object.assign(document.createElement("div"), { className: "source-head", textContent: `[${s.n}] ${s.heading}` }));
+      item.appendChild(Object.assign(document.createElement("div"), { className: "source-snippet", textContent: s.snippet }));
+      details.appendChild(item);
+    }
+    msgEl.appendChild(details);
+  }
+
   async function askQuestion(question) {
     state.busy = true;
     $("btn-mic").classList.add("busy");
@@ -537,6 +551,7 @@
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       setStep("think", "done");
       pending.querySelector(".bubble").textContent = r.answer;
+      renderSources(pending, r.sources);
       pending.querySelector(".who").insertAdjacentHTML("beforeend", `<span>${secs}s${r.used_excerpts ? " · excerpts" : ""}</span>`);
       const replay = Object.assign(document.createElement("button"), { className: "replay", type: "button", textContent: "▶ replay" });
       pending.querySelector(".who").appendChild(replay);

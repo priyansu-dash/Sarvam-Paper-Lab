@@ -446,3 +446,10 @@ table.data td.refund { color: var(--accent); }
 .role-pill.admin { color: var(--accent); border-color: var(--accent); }
 .user-badge .nav-link[hidden] { display: none; }
 @media (max-width: 640px) { .topbar { padding: 10px 16px; } .sys { gap: 8px; } }
+
+/* RAG citations under bot answers */
+.msg .sources { margin-top: 6px; font-size: .85em; color: var(--muted, #9aa); }
+.msg .sources summary { cursor: pointer; user-select: none; }
+.msg .sources .source { margin-top: 6px; padding: 6px 9px; border-left: 2px solid var(--line); background: var(--bg-2); border-radius: var(--radius-s); }
+.msg .sources .source-head { font-weight: 600; }
+.msg .sources .source-snippet { white-space: pre-wrap; word-break: break-word; }
